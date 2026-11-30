@@ -2,6 +2,7 @@
 // Library: https://github.com/facedolid/atcoder-headers
 
 #include "ac.hpp"
+#include <charconv>
 
 // LOCALで可視化ヘッダーが未読込の場合、ここでac_visual.hppを読み込む。
 // ac_visual.hppはac.hppを再度includeするが、pragma onceにより重複読み込みを防ぐ。
@@ -31,7 +32,10 @@ struct Edge {
     friend bool operator==(const Edge&, const Edge&) = default;
 };
 
-namespace ac_graph_detail { class CheckedGraph; }
+namespace ac_graph_detail {
+template<class Cost> class CheckedGraphAs;
+using CheckedGraph = CheckedGraphAs<ll>;
+}
 
 // @acf using Graph — Graph<Cost> — 隣接リストと辺リストを持つグラフ型
 
@@ -52,7 +56,7 @@ struct Graph {
     /// 入力辺（無向も1入力につき1要素）。
     vector<edge_type> edges;  // 無向辺も入力1本につき1要素
 private:
-    friend class ac_graph_detail::CheckedGraph;
+    friend class ac_graph_detail::CheckedGraphAs<Cost>;
     unordered_set<int> used_edge_ids;
     long long next_auto_edge_id = 0;
 
@@ -1654,15 +1658,119 @@ inline int checked_distance_vertex(ll vertex, int size, const char* error = "sho
     return static_cast<int>(vertex);
 }
 
-class CheckedShortestPath {
-    ShortestPathResult<i128> result_;
+template<class Exact>
+struct ExactSignedPaths {
+    vector<optional<Exact>> dist;
+    vi parent, parent_edge;
+    vb negative;
+};
+
+template<class Exact>
+ExactSignedPaths<Exact> exact_bellman_ford(const Graph<double>& graph, ll source) {
+    const int start = checked_distance_vertex(source, graph.n);
+    for (const auto& edge : graph.edges)
+        if (!std::isfinite(edge.cost)) throw invalid_argument("bellman_ford: expected finite edge weight");
+    ExactSignedPaths<Exact> result{vector<optional<Exact>>(graph.n), vi(graph.n, -1), vi(graph.n, -1),
+                                   vb(graph.n, false)};
+    result.dist[start].emplace();
+    // Snapshots limit every candidate, including the final check, to n edges.
+    for (int round = 1; round < graph.n; ++round) {
+        const auto previous = result.dist;
+        bool changed = false;
+        for (int v = 0; v < graph.n; ++v) if (previous[v])
+            for (const auto& edge : graph[v]) {
+                auto next = *previous[v];
+                next += edge.cost;
+                auto& current = result.dist[edge.to];
+                if (current && !(next < *current)) continue;
+                current = next;
+                result.parent[edge.to] = v;
+                result.parent_edge[edge.to] = edge.id;
+                changed = true;
+            }
+        if (!changed) return result;
+    }
+    queue<int> pending;
+    auto mark = [&](int v) {
+        if (!result.negative[v]) {
+            result.negative[v] = true;
+            pending.push(v);
+        }
+    };
+    for (int v = 0; v < graph.n; ++v) if (result.dist[v])
+        for (const auto& edge : graph[v]) {
+            auto next = *result.dist[v];
+            next += edge.cost;
+            if (!result.dist[edge.to] || next < *result.dist[edge.to]) mark(edge.to);
+        }
+    while (!pending.empty()) {
+        int v = pending.front();
+        pending.pop();
+        for (const auto& edge : graph[v]) mark(edge.to);
+    }
+    return result;
+}
+
+template<class Exact>
+class CheckedRealBellmanFord {
+    ExactSignedPaths<Exact> paths_;
+    int vertex(ll v) const { return checked_distance_vertex(v, size()); }
+    bool good(int v) const { return paths_.dist[v] && !paths_.negative[v]; }
+
+    vi path(ll target, bool edges) const {
+        int v = vertex(target);
+        if (!good(v)) return {};
+        vi result;
+        for (; v != -1; v = paths_.parent[v])
+            if (!edges || paths_.parent[v] != -1)
+                result.push_back(edges ? paths_.parent_edge[v] : v);
+        reverse(result.begin(), result.end());
+        return result;
+    }
+    vi links(const vi& input) const {
+        vi result(size(), -1);
+        for (int v = 0; v < size(); ++v)
+            if (good(v)) result[v] = input[v];
+        return result;
+    }
+public:
+    explicit CheckedRealBellmanFord(const Graph<double>& graph, ll source)
+        : paths_(exact_bellman_ford<Exact>(graph, source)) {}
+    int size() const { return static_cast<int>(paths_.dist.size()); }
+    bool reachable(ll v) const { return paths_.dist[vertex(v)].has_value(); }
+    bool negative(ll v) const { return paths_.negative[vertex(v)]; }
+    bool well_defined(ll v) const { return good(vertex(v)); }
+    int parent(ll v) const { const int i = vertex(v); return good(i) ? paths_.parent[i] : -1; }
+    int parent_edge(ll v) const { const int i = vertex(v); return good(i) ? paths_.parent_edge[i] : -1; }
+    vi path_to(ll v) const { return path(v, false); }
+    vi edge_path_to(ll v) const { return path(v, true); }
+    pair<bool, double> distance(ll v) const {
+        const int i = vertex(v);
+        if (!good(i)) return {false, 0};
+        return {true, paths_.dist[i]->value("bellman_ford: distance does not fit in f64")};
+    }
+    vector<pair<bool, double>> distances() const {
+        vector<pair<bool, double>> result;
+        result.reserve(size());
+        for (int v = 0; v < size(); ++v) result.push_back(distance(v));
+        return result;
+    }
+    vi parents() const { return links(paths_.parent); }
+    vi parent_edges() const { return links(paths_.parent_edge); }
+    vb negative_vertices() const { return paths_.negative; }
+};
+
+template<class Cost>
+class CheckedShortestPathAs {
+    using Wide = conditional_t<is_floating_point_v<Cost>, Cost, i128>;
+    ShortestPathResult<Wide> result_;
 
     int vertex(ll v) const { return checked_distance_vertex(v, size()); }
 
 public:
-    explicit CheckedShortestPath(ShortestPathResult<i128> result) : result_(std::move(result)) {}
+    explicit CheckedShortestPathAs(ShortestPathResult<Wide> result) : result_(std::move(result)) {}
 
-    explicit CheckedShortestPath(ShortestPathResult<ll> result)
+    explicit CheckedShortestPathAs(ShortestPathResult<ll> result) requires is_same_v<Cost, ll>
         : result_{vector<i128>(result.dist.begin(), result.dist.end()),
                   std::move(result.parent), std::move(result.parent_edge), result.inf} {}
 
@@ -1673,13 +1781,14 @@ public:
     int parent(ll v) const { return result_.parent[vertex(v)]; }
     int parent_edge(ll v) const { return result_.parent_edge[vertex(v)]; }
 
-    pair<bool, ll> distance(ll v) const {
+    pair<bool, Cost> distance(ll v) const {
         const int id = vertex(v);
         if (!result_.reachable(id)) return {false, 0};
-        return {true, ac_detail::checked_ll(result_.dist[id], "shortest_path")};
+        if constexpr (is_floating_point_v<Cost>) return {true, result_.dist[id]};
+        else return {true, ac_detail::checked_ll(result_.dist[id], "shortest_path")};
     }
-    vector<pair<bool, ll>> distances() const {
-        vector<pair<bool, ll>> result;
+    vector<pair<bool, Cost>> distances() const {
+        vector<pair<bool, Cost>> result;
         result.reserve(size());
         for (int v = 0; v < size(); ++v) result.push_back(distance(v));
         return result;
@@ -1687,6 +1796,7 @@ public:
     vi parents() const { return result_.parent; }
     vi parent_edges() const { return result_.parent_edge; }
 };
+using CheckedShortestPath = CheckedShortestPathAs<ll>;
 }
 
 class CheckedBellmanFord {
@@ -2123,12 +2233,14 @@ MinimumSpanningForest<Cost> checked_kruskal(ll vertices, const vector<Item>& inp
         throw length_error("kruskal: too many edges");
     vector<Edge<Cost>> edges;
     edges.reserve(input.size());
+    unordered_set<int> used_ids;
+    ll next_auto_id = 0;
     for (const auto& item : input) {
         const ll from = std::get<0>(item), to = std::get<1>(item);
         if (from < 0 || from >= vertices || to < 0 || to >= vertices)
             throw out_of_range("kruskal: invalid endpoint");
         Cost cost = 1;
-        if constexpr (std::tuple_size_v<Item> == 3) {
+        if constexpr (std::tuple_size_v<Item> >= 3) {
             const auto weight = std::get<2>(item);
             if constexpr (std::integral<Cost>) {
                 if (weight < numeric_limits<Cost>::min() || weight > numeric_limits<Cost>::max())
@@ -2140,12 +2252,78 @@ MinimumSpanningForest<Cost> checked_kruskal(ll vertices, const vector<Item>& inp
                     throw domain_error("kruskal: edge weight must be finite");
             }
         }
-        edges.push_back({static_cast<int>(from), static_cast<int>(to), cost, static_cast<int>(edges.size())});
+        ll id = static_cast<ll>(edges.size());
+        if constexpr (std::tuple_size_v<Item> == 4) {
+            id = std::get<3>(item);
+            if (id < 0) {
+                next_auto_id = std::max(next_auto_id, static_cast<ll>(edges.size()));
+                while (next_auto_id <= numeric_limits<int>::max()
+                       && used_ids.contains(static_cast<int>(next_auto_id)))
+                    ++next_auto_id;
+                if (next_auto_id > numeric_limits<int>::max())
+                    throw overflow_error("kruskal: no automatic edge ID available");
+                id = next_auto_id++;
+            }
+            if (id > numeric_limits<int>::max()) throw out_of_range("kruskal: invalid edge ID");
+            if (!used_ids.insert(static_cast<int>(id)).second)
+                throw invalid_argument("kruskal: edge ids must be unique");
+        }
+        edges.push_back({static_cast<int>(from), static_cast<int>(to), cost, static_cast<int>(id)});
     }
     if constexpr (std::is_void_v<ExactSum>) return kruskal_edges(static_cast<int>(vertices), edges);
     else return kruskal_edges_with_sum(static_cast<int>(vertices), edges, ExactSum{}, [](const ExactSum& total) {
         return total.value("kruskal: total weight does not fit in f64");
     });
+}
+
+template<class Cost, class Item>
+vector<tuple<int, int, Cost>> checked_undirected_edges(const vector<vector<Item>>& adjacency, const char* operation) {
+    if (adjacency.size() > static_cast<size_t>(numeric_limits<int>::max()))
+        throw length_error(string(operation) + ": too many vertices");
+    const int vertices = static_cast<int>(adjacency.size());
+    map<tuple<int, int, Cost>, pair<size_t, size_t>> counts;
+    for (int from = 0; from < vertices; ++from) {
+        for (const auto& item : adjacency[from]) {
+            ll to;
+            Cost cost = 1;
+            if constexpr (std::integral<Item>) {
+                to = item;
+            } else {
+                to = std::get<0>(item);
+                const auto weight = std::get<1>(item);
+                if constexpr (std::integral<Cost>) {
+                    if (weight < numeric_limits<Cost>::min() || weight > numeric_limits<Cost>::max())
+                        throw out_of_range(string(operation) + ": edge weight does not fit the element type");
+                }
+                cost = static_cast<Cost>(weight);
+                if constexpr (std::floating_point<Cost>) {
+                    if (!std::isfinite(cost)) throw domain_error(string(operation) + ": edge weight must be finite");
+                }
+            }
+            if (to < 0 || to >= vertices) throw out_of_range(string(operation) + ": invalid neighbor");
+            const int target = static_cast<int>(to);
+            auto& count = counts[{std::min(from, target), std::max(from, target), cost}];
+            if (from <= target) ++count.first;
+            else ++count.second;
+        }
+    }
+    vector<tuple<int, int, Cost>> edges;
+    const auto limit = static_cast<size_t>(numeric_limits<int>::max());
+    for (const auto& [edge, count] : counts) {
+        const auto [from, to, cost] = edge;
+        if (from == to ? count.first % 2 != 0 : count.first != count.second)
+            throw invalid_argument(string(operation) + ": undirected adjacency must be reciprocal");
+        const auto copies = from == to ? count.first / 2 : count.first;
+        if (copies > limit - edges.size()) throw length_error(string(operation) + ": too many edges");
+        for (size_t i = 0; i < copies; ++i) edges.emplace_back(from, to, cost);
+    }
+    return edges;
+}
+
+template<class Cost = ll, class ExactSum = void, class Item>
+MinimumSpanningForest<Cost> checked_kruskal_adjacency(const vector<vector<Item>>& adjacency) {
+    auto edges = checked_undirected_edges<Cost>(adjacency, "kruskal");
+    return checked_kruskal<Cost, ExactSum>(static_cast<ll>(adjacency.size()), edges);
 }
 }
 
@@ -2192,7 +2370,11 @@ struct LowestCommonAncestor {
     LowestCommonAncestor() = default;
 
     /// 木を前処理し、祖先・距離クエリを準備する。
-    explicit LowestCommonAncestor(const Graph<Cost>& tree, int root = 0) {
+    explicit LowestCommonAncestor(const Graph<Cost>& tree, int root = 0)
+        : LowestCommonAncestor(tree, root, [](Cost& prefix, const Cost& edge) -> decltype(auto) { return prefix + edge; }) {}
+
+    template<class EdgeCost, class Add>
+    LowestCommonAncestor(const Graph<EdgeCost>& tree, int root, Add add) {
         assert(is_tree(tree));
         int log = 1;
         while ((1ULL << log) <= static_cast<unsigned int>(tree.n)) ++log;
@@ -2208,7 +2390,7 @@ struct LowestCommonAncestor {
                 if (e.to == up[0][v]) continue;
                 up[0][e.to] = v;
                 depth[e.to] = depth[v] + 1;
-                root_distance[e.to] = root_distance[v] + e.cost;
+                root_distance[e.to] = add(root_distance[v], e.cost);
                 stack.push_back(e.to);
             }
         }
@@ -3299,19 +3481,25 @@ Graph<i128> checked_query_tree(const vector<vector<Vertex>>& adjacency, ll root,
 
 template<class Item>
 requires requires { typename std::tuple_size<Item>::type; } && (std::tuple_size_v<Item> == 2)
-Graph<i128> checked_query_tree(const vector<vector<Item>>& adjacency,
+auto checked_query_tree(const vector<vector<Item>>& adjacency,
                               ll root, const char* operation) {
     using Vertex = std::tuple_element_t<0, Item>;
+    using Weight = std::tuple_element_t<1, Item>;
+    using Cost = std::conditional_t<std::is_floating_point_v<Weight>, Weight, i128>;
     vector<vector<Vertex>> endpoints(adjacency.size());
     for (size_t from = 0; from < adjacency.size(); ++from) {
         endpoints[from].reserve(adjacency[from].size());
         for (const auto& edge : adjacency[from]) endpoints[from].push_back(std::get<0>(edge));
     }
-    auto tree = checked_query_tree(endpoints, root, operation);
+    auto tree = checked_adjacency_tree<Vertex, Cost>(endpoints, root, operation, true);
+    if (!is_tree(tree)) throw invalid_argument(string(operation) + ": expected a connected tree");
     for (int from = 0; from < tree.n; ++from)
         for (size_t index = 0; index < tree[from].size(); ++index) {
             auto& edge = tree[from][index];
             edge.cost = std::get<1>(adjacency[from][index]);
+            if constexpr (std::is_floating_point_v<Cost>)
+                if (!std::isfinite(edge.cost))
+                    throw invalid_argument(string(operation) + ": expected finite edge weight");
             auto& original = tree.edges[edge.id];
             if (from < edge.to) original.cost = edge.cost;
             else if (original.cost != edge.cost)
@@ -3352,20 +3540,21 @@ inline int checked_walk_size(ll size, const char* operation) {
     return static_cast<int>(size);
 }
 
-class CheckedGraph {
-    using Snapshot = tuple<int, int, ll, int>;
-    Graph<ll> graph_;
+template<class Cost>
+class CheckedGraphAs {
+    using Snapshot = tuple<int, int, Cost, int>;
+    Graph<Cost> graph_;
 
     static constexpr auto limit_ = static_cast<size_t>(numeric_limits<int>::max());
 
-    static vector<Snapshot> snapshots(const vector<Edge<ll>>& edges) {
+    static vector<Snapshot> snapshots(const vector<Edge<Cost>>& edges) {
         vector<Snapshot> result;
         result.reserve(edges.size());
         for (const auto& edge : edges) result.emplace_back(edge.from, edge.to, edge.cost, edge.id);
         return result;
     }
 
-    static void reserve_edges(vector<Edge<ll>>& row, size_t extra) {
+    static void reserve_edges(vector<Edge<Cost>>& row, size_t extra) {
         if (extra > limit_ - row.size()) throw length_error("graph: too many edges");
         const auto required = row.size() + extra;
         if (required > row.capacity())
@@ -3378,15 +3567,15 @@ class CheckedGraph {
     }
 
 public:
-    explicit CheckedGraph(ll n = 0, bool directed = false)
+    explicit CheckedGraphAs(ll n = 0, bool directed = false)
         : graph_(checked_walk_size(n, "graph"), directed) {}
 
-    const Graph<ll>& native() const { return graph_; }
+    const Graph<Cost>& native() const { return graph_; }
     int size() const { return graph_.n; }
     bool empty() const { return graph_.empty(); }
     bool directed() const { return graph_.directed; }
-    CheckedGraph reversed() const {
-        CheckedGraph result;
+    CheckedGraphAs reversed() const {
+        CheckedGraphAs result;
         result.graph_ = graph_.reversed();
         return result;
     }
@@ -3399,8 +3588,11 @@ public:
         return result;
     }
 
-    int add_edge(ll from, ll to, ll cost = 1, ll id = -1) {
+    int add_edge(ll from, ll to, Cost cost = Cost{1}, ll id = -1) {
         const int u = vertex(from), v = vertex(to);
+        if constexpr (is_floating_point_v<Cost>) {
+            if (!std::isfinite(cost)) throw invalid_argument("graph: expected finite edge weight");
+        }
         if (id > numeric_limits<int>::max()) throw out_of_range("graph: invalid edge ID");
         reserve_edges(graph_.edges, 1);
         reserve_edges(graph_[u], !directed() && u == v ? 2 : 1);
@@ -3415,14 +3607,16 @@ public:
     }
 };
 
-inline const Graph<ll>& checked_native_tree(const CheckedGraph& tree, ll root, const char* operation) {
+template<class Cost>
+const Graph<Cost>& checked_native_tree(const CheckedGraphAs<Cost>& tree, ll root, const char* operation) {
     if (tree.empty()) throw length_error(string(operation) + ": invalid vertex count");
     if (root < 0 || root >= tree.size()) throw out_of_range(string(operation) + ": root out of range");
     if (!::is_tree(tree.native())) throw invalid_argument(string(operation) + ": expected a connected undirected tree");
     return tree.native();
 }
 
-inline TreeInfo checked_tree_info(const CheckedGraph& tree, ll root = 0) {
+template<class Cost>
+TreeInfo checked_tree_info(const CheckedGraphAs<Cost>& tree, ll root = 0) {
     const auto& native = checked_native_tree(tree, root, "tree_info");
     return ::tree_info(native, static_cast<int>(root));
 }
@@ -3432,7 +3626,8 @@ inline TreeDiameterResult<ll> checked_tree_diameter(const CheckedGraph& tree) {
     return checked_wide_tree_diameter(widen_graph_costs(native));
 }
 
-inline HeavyLightDecomposition checked_heavy_light(const CheckedGraph& tree, ll root) {
+template<class Cost>
+HeavyLightDecomposition checked_heavy_light(const CheckedGraphAs<Cost>& tree, ll root) {
     const auto& native = checked_native_tree(tree, root, "heavy_light");
     return HeavyLightDecomposition(native, static_cast<int>(root));
 }
@@ -3500,6 +3695,19 @@ public:
         coordinates.reserve(path.size());
         for (int id : path) coordinates.push_back(::grid_rc(id, width_));
         return coordinates;
+    }
+
+    vi parent() const { return result_.parent; }
+    vi parent_edge() const { return result_.parent_edge; }
+
+    vector<pair<bool, ll>> distance_snapshot() const {
+        vector<pair<bool, ll>> out;
+        out.reserve(result_.dist.size());
+        for (ll d : result_.dist) {
+            const bool found = d != result_.inf;
+            out.emplace_back(found, found ? d : 0);
+        }
+        return out;
     }
 
     vvll distances() const {
@@ -3627,7 +3835,8 @@ struct CheckedComponents : Components {
 
 using CheckedConnectedComponents = CheckedComponents<ConnectedComponents>;
 
-inline CheckedConnectedComponents checked_connected_components(const CheckedGraph& graph) {
+template<class Cost>
+CheckedConnectedComponents checked_connected_components(const CheckedGraphAs<Cost>& graph) {
     if (graph.directed()) throw invalid_argument("connected_components: expected an undirected graph");
     return CheckedConnectedComponents(::connected_components(graph.native()));
 }
@@ -3636,7 +3845,8 @@ class CheckedStronglyConnectedComponents : public CheckedComponents<StronglyConn
     vector<pair<int, int>> cross_edges_;
 
 public:
-    explicit CheckedStronglyConnectedComponents(const CheckedGraph& graph)
+    template<class Cost>
+    explicit CheckedStronglyConnectedComponents(const CheckedGraphAs<Cost>& graph)
         : CheckedComponents(::strongly_connected_components(graph.native())) {
         for (const auto& edge : graph.native().edges) {
             const int from = id[edge.from], to = id[edge.to];
@@ -3653,7 +3863,8 @@ public:
     }
 };
 
-inline void checked_add_edge_with_base(CheckedGraph& graph, ll source, ll target, ll cost,
+template<class Cost>
+void checked_add_edge_with_base(CheckedGraphAs<Cost>& graph, ll source, ll target, type_identity_t<Cost> cost,
                                        ll id, ll index_base, const char* operation) {
     const i128 from = static_cast<i128>(source) - index_base;
     const i128 to = static_cast<i128>(target) - index_base;
@@ -3662,11 +3873,11 @@ inline void checked_add_edge_with_base(CheckedGraph& graph, ll source, ll target
     graph.add_edge(static_cast<ll>(from), static_cast<ll>(to), cost, id);
 }
 
-template<class Item>
-CheckedGraph checked_graph_from_edges(ll size, const vector<Item>& edges, bool directed, ll index_base) {
-    CheckedGraph graph(size, directed);
+template<class Cost = ll, class Item>
+CheckedGraphAs<Cost> checked_graph_from_edges(ll size, const vector<Item>& edges, bool directed, ll index_base) {
+    CheckedGraphAs<Cost> graph(size, directed);
     for (const auto& item : edges) {
-        ll cost = 1;
+        Cost cost = Cost{1};
         if constexpr (std::tuple_size_v<Item> >= 3) cost = std::get<2>(item);
         ll id = -1;
         if constexpr (std::tuple_size_v<Item> == 4) id = std::get<3>(item);
@@ -3676,19 +3887,22 @@ CheckedGraph checked_graph_from_edges(ll size, const vector<Item>& edges, bool d
     return graph;
 }
 
-template<class Item>
-CheckedGraph checked_to_graph(const vector<vector<Item>>& input, bool directed) {
+template<class Cost = ll, class Item>
+CheckedGraphAs<Cost> checked_to_graph(const vector<vector<Item>>& input, bool directed) {
     if (input.size() > static_cast<size_t>(numeric_limits<int>::max()))
         throw length_error("to_graph: too many vertices");
     const int n = static_cast<int>(input.size());
-    CheckedGraph graph(n, directed);
-    map<tuple<int, int, ll>, pair<size_t, size_t>> counts;
+    CheckedGraphAs<Cost> graph(n, directed);
+    map<tuple<int, int, Cost>, pair<size_t, size_t>> counts;
     for (int from = 0; from < n; ++from) {
         for (const auto& item : input[from]) {
-            ll target, cost = 1;
+            ll target;
+            Cost cost{1};
             if constexpr (std::integral<Item>) target = item;
             else std::tie(target, cost) = item;
             if (target < 0 || target >= n) throw out_of_range("to_graph: invalid neighbor");
+            if constexpr (is_floating_point_v<Cost>)
+                if (!std::isfinite(cost)) throw invalid_argument("to_graph: expected finite edge weight");
             const int to = static_cast<int>(target);
             if (directed) {
                 graph.add_edge(from, to, cost);
@@ -3709,8 +3923,9 @@ CheckedGraph checked_to_graph(const vector<vector<Item>>& input, bool directed) 
     return graph;
 }
 
-inline vector<tuple<ll, ll, ll>> checked_to_edge_list(const CheckedGraph& graph, ll index_base = 0) {
-    vector<tuple<ll, ll, ll>> result;
+template<class Cost>
+vector<tuple<ll, ll, Cost>> checked_to_edge_list(const CheckedGraphAs<Cost>& graph, ll index_base = 0) {
+    vector<tuple<ll, ll, Cost>> result;
     result.reserve(graph.native().edges.size());
     for (const auto& edge : graph.native().edges)
         result.emplace_back(ac_detail::checked_ll(static_cast<i128>(edge.from) + index_base, "to_edge_list"),
@@ -3718,18 +3933,29 @@ inline vector<tuple<ll, ll, ll>> checked_to_edge_list(const CheckedGraph& graph,
     return result;
 }
 
-inline vvi checked_to_adjacency_list(const CheckedGraph& graph) {
+template<class Cost>
+vvi checked_to_adjacency_list(const CheckedGraphAs<Cost>& graph) {
     return ::to_adjacency_list(graph.native());
 }
 
-inline void checked_write_graph(ostream& output, const CheckedGraph& graph, ll index_base, bool with_cost) {
+template<class Cost>
+void checked_write_graph(ostream& output, const CheckedGraphAs<Cost>& graph, ll index_base, bool with_cost) {
     int largest = 0;
     for (const auto& edge : graph.native().edges)
         largest = std::max({largest, edge.from, edge.to});
     (void)ac_detail::checked_ll(static_cast<i128>(largest) + index_base, "write_graph");
     for (const auto& edge : graph.native().edges) {
         output << index_base + edge.from << ' ' << index_base + edge.to;
-        if (with_cost) output << ' ' << edge.cost;
+        if (with_cost) {
+            output << ' ';
+            if constexpr (is_floating_point_v<Cost>) {
+                // Shortest locale-independent decimal that round-trips.
+                char text[64];
+                const auto [end, error] = std::to_chars(text, text + sizeof(text), edge.cost, std::chars_format::general);
+                if (error != std::errc{}) throw runtime_error("write_graph: cannot format edge weight");
+                output.write(text, end - text);
+            } else output << edge.cost;
+        }
         output << '\n';
     }
 }
@@ -3748,9 +3974,61 @@ Graph<> checked_walk_graph(int size, const vector<Item>& edges, bool directed, c
         if (graph[from].size() > static_cast<size_t>(largest) - entries
                 || (!directed && from != to && graph[to].size() >= static_cast<size_t>(largest)))
             throw length_error(string(operation) + ": too many incident edges");
-        graph.add_edge(from, to);
+        ll cost = 1, id = -1;
+        if constexpr (std::tuple_size_v<Item> >= 3) cost = std::get<2>(edge);
+        if constexpr (std::tuple_size_v<Item> == 4) id = std::get<3>(edge);
+        if (id > largest) throw out_of_range(string(operation) + ": invalid edge ID");
+        graph.add_edge(from, to, cost, id < 0 ? -1 : static_cast<int>(id));
     }
     return graph;
+}
+
+template<class Cost, class Item>
+Graph<> checked_walk_adjacency(const vector<vector<Item>>& adjacency, bool directed, const char* operation) {
+    if (adjacency.size() > static_cast<size_t>(numeric_limits<int>::max()))
+        throw length_error(string(operation) + ": too many vertices");
+    const int size = static_cast<int>(adjacency.size());
+    if (!directed)
+        return checked_walk_graph(size, checked_undirected_edges<Cost>(adjacency, operation), false, operation);
+    vector<pair<int, int>> edges;
+    const auto limit = static_cast<size_t>(numeric_limits<int>::max());
+    for (int from = 0; from < size; ++from) {
+        for (const auto& item : adjacency[from]) {
+            ll to;
+            if constexpr (std::integral<Item>) to = item;
+            else {
+                to = std::get<0>(item);
+                if constexpr (std::floating_point<Cost>)
+                    if (!std::isfinite(std::get<1>(item)))
+                        throw domain_error(string(operation) + ": edge weight must be finite");
+            }
+            if (to < 0 || to >= size) throw out_of_range(string(operation) + ": invalid neighbor");
+            if (edges.size() == limit) throw length_error(string(operation) + ": too many edges");
+            edges.emplace_back(from, static_cast<int>(to));
+        }
+    }
+    return checked_walk_graph(size, edges, true, operation);
+}
+
+template<class Cost, class Item>
+CheckedCycleResult checked_find_cycle_adjacency(const vector<vector<Item>>& adjacency, bool directed) {
+    const auto graph = checked_walk_adjacency<Cost>(adjacency, directed, "find_cycle");
+    auto result = ::find_cycle(graph);
+    if (!result) return {false, {}, {}};
+    return {true, std::move(result->vertices), std::move(result->edge_ids)};
+}
+
+template<class Cost, class Item>
+CheckedEulerTrailResult checked_euler_trail_adjacency(const vector<vector<Item>>& adjacency,
+                                                       bool directed, ll start) {
+    if (adjacency.size() > static_cast<size_t>(numeric_limits<int>::max()))
+        throw length_error("euler_trail: too many vertices");
+    const int vertices = static_cast<int>(adjacency.size());
+    if (start < -1 || start >= vertices) throw out_of_range("euler_trail: invalid start");
+    const auto graph = checked_walk_adjacency<Cost>(adjacency, directed, "euler_trail");
+    auto result = ::euler_trail(graph, static_cast<int>(start));
+    if (!result) return {false, {}, {}};
+    return {true, std::move(result->vertices), std::move(result->edge_ids)};
 }
 
 template<class Item>
@@ -3777,20 +4055,23 @@ LowLinkResult checked_low_link(ll size, const vector<Item>& edges) {
     return ::low_link(graph);
 }
 
-inline CheckedCycleResult checked_find_cycle(const CheckedGraph& value) {
+template<class Cost>
+CheckedCycleResult checked_find_cycle(const CheckedGraphAs<Cost>& value) {
     auto result = ::find_cycle(value.native());
     if (!result) return {false, {}, {}};
     return {true, std::move(result->vertices), std::move(result->edge_ids)};
 }
 
-inline CheckedEulerTrailResult checked_euler_trail(const CheckedGraph& value, ll start) {
+template<class Cost>
+CheckedEulerTrailResult checked_euler_trail(const CheckedGraphAs<Cost>& value, ll start) {
     if (start < -1 || start >= value.size()) throw out_of_range("euler_trail: invalid start");
     auto result = ::euler_trail(value.native(), static_cast<int>(start));
     if (!result) return {false, {}, {}};
     return {true, std::move(result->vertices), std::move(result->edge_ids)};
 }
 
-inline LowLinkResult checked_low_link(const CheckedGraph& value) {
+template<class Cost>
+LowLinkResult checked_low_link(const CheckedGraphAs<Cost>& value) {
     if (value.directed()) throw invalid_argument("low_link: expected an undirected graph");
     return ::low_link(value.native());
 }
@@ -3800,16 +4081,24 @@ inline MinimumSpanningForest<ll> checked_kruskal(const CheckedGraph& value) {
     return ::kruskal(value.native());
 }
 
-inline vi checked_connected_component_ids(const CheckedGraph& value) {
+template<class Cost>
+vi checked_connected_component_ids(const CheckedGraphAs<Cost>& value) {
     if (value.directed()) throw invalid_argument("connected_component_ids: expected an undirected graph");
     return ::connected_components(value.native()).id;
 }
 
-inline pair<bool, vi> checked_bipartite_colors(const CheckedGraph& value) {
+template<class Cost>
+pair<bool, vi> checked_bipartite_colors(const CheckedGraphAs<Cost>& value) {
     if (value.directed()) throw invalid_argument("bipartite_colors: expected an undirected graph");
     auto result = ::bipartite_coloring(value.native());
     if (!result) return {false, {}};
     return {true, std::move(*result)};
+}
+
+template<class Cost>
+optional<vi> checked_bipartite_coloring(const CheckedGraphAs<Cost>& value) {
+    if (value.directed()) throw invalid_argument("bipartite_coloring: expected an undirected graph");
+    return ::bipartite_coloring(value.native());
 }
 
 inline vi checked_path_sources(ll source, int size, const char* error = "shortest_path: invalid vertex") {
@@ -3829,20 +4118,83 @@ inline void check_dfs_size(int size) {
         throw out_of_range("dfs: too many vertices for timestamps");
 }
 
-template<class Sources>
-DfsResult checked_dfs(const CheckedGraph& graph, const Sources& sources) {
+template<class Cost, class Sources>
+DfsResult checked_dfs(const CheckedGraphAs<Cost>& graph, const Sources& sources) {
     check_dfs_size(graph.size());
     return ::dfs(graph.native(), checked_path_sources(sources, graph.size(), "dfs: invalid source"));
 }
 
-inline DfsResult checked_dfs_forest(const CheckedGraph& graph) {
+template<class Cost>
+DfsResult checked_dfs_forest(const CheckedGraphAs<Cost>& graph) {
     check_dfs_size(graph.size());
     return ::dfs_forest(graph.native());
 }
 
-template<class Sources>
-CheckedShortestPath checked_bfs(const CheckedGraph& value, const Sources& sources) {
+template<class Cost, class Sources>
+CheckedShortestPath checked_bfs(const CheckedGraphAs<Cost>& value, const Sources& sources) {
     return CheckedShortestPath(::bfs(value.native(), checked_path_sources(sources, value.size())));
+}
+
+template<class Sources>
+auto checked_real_dijkstra_result(const Graph<double>& graph, const Sources& sources, const char* operation) {
+    const auto message = [operation](const char* reason) { return string(operation) + ": " + reason; };
+    const auto starts = checked_path_sources(sources, graph.n, message("invalid source").c_str());
+    for (const auto& edge : graph.edges)
+        if (edge.cost < 0) throw invalid_argument(message("negative edge weight"));
+    constexpr double inf = numeric_limits<double>::infinity();
+    auto result = ::dijkstra(graph, starts, inf);
+    // A reachable overflowing distance crosses from a finite vertex to the sentinel.
+    for (int v = 0; v < graph.n; ++v) {
+        if (result.dist[v] == inf) continue;
+        for (const auto& edge : graph[v]) {
+            if (result.dist[edge.to] == inf)
+                throw overflow_error(message("shortest distance exceeds supported range"));
+        }
+    }
+    return result;
+}
+
+template<bool WithPath>
+auto checked_real_dijkstra_query(const Graph<double>& graph, ll source, ll target = 0) {
+    constexpr const char* operation = WithPath ? "dijkstra_path" : "dijkstra_dist";
+    if constexpr (WithPath)
+        checked_distance_vertex(target, graph.n, "dijkstra_path: invalid target");
+    auto result = checked_real_dijkstra_result(graph, source, operation);
+    if constexpr (WithPath) return result.path_to(static_cast<int>(target));
+    else {
+        for (auto& distance : result.dist)
+            if (distance == result.inf) distance = -1;
+        return std::move(result.dist);
+    }
+}
+
+template<class Sources>
+CheckedShortestPathAs<double> checked_dijkstra(const CheckedGraphAs<double>& value, const Sources& sources) {
+    return CheckedShortestPathAs<double>(checked_real_dijkstra_result(value.native(), sources, "dijkstra"));
+}
+
+template<bool WithPath, class EdgeRow>
+auto checked_real_dijkstra_adjacency(const vector<vector<EdgeRow>>& input, ll source, ll target = 0) {
+    const auto message = [](const char* reason) {
+        return string(WithPath ? "dijkstra_path: " : "dijkstra_dist: ") + reason;
+    };
+    if (input.size() > static_cast<size_t>(numeric_limits<int>::max()))
+        throw out_of_range(message("too many vertices"));
+    const int n = static_cast<int>(input.size());
+    if (source < 0 || source >= n) throw out_of_range(message("invalid source"));
+    if constexpr (WithPath)
+        if (target < 0 || target >= n) throw out_of_range(message("invalid target"));
+    Graph<double> graph(n, true);
+    for (int v = 0; v < n; ++v) {
+        for (const auto& [to, cost] : input[v]) {
+            if (to < 0 || to >= n) throw out_of_range(message("invalid neighbor"));
+            if (!std::isfinite(cost))
+                throw invalid_argument(message("expected finite edge weight"));
+            if (cost < 0) throw invalid_argument(message("negative edge weight"));
+            graph.add_edge(v, static_cast<int>(to), cost);
+        }
+    }
+    return checked_real_dijkstra_query<WithPath>(graph, source, target);
 }
 
 template<class Sources>
@@ -3853,11 +4205,20 @@ CheckedShortestPath checked_dijkstra(const CheckedGraph& value, const Sources& s
         value.native(), checked_path_sources(sources, value.size()), kuma_distance_inf));
 }
 
-inline CheckedShortestPath checked_zero_one_bfs(const CheckedGraph& value, ll source) {
+inline CheckedShortestPath checked_zero_one_bfs(const auto& value, ll source) {
     for (const auto& edge : value.native().edges)
         if (edge.cost != 0 && edge.cost != 1)
             throw invalid_argument("zero_one_bfs: expected weights 0 or 1");
-    return CheckedShortestPath(::zero_one_bfs(value.native(), checked_distance_vertex(source, value.size())));
+    const int start = checked_distance_vertex(source, value.size());
+    if constexpr (is_same_v<remove_cvref_t<decltype(value)>, CheckedGraph>)
+        return CheckedShortestPath(::zero_one_bfs(value.native(), start));
+    else {
+        // A simple path has fewer than INT_MAX edges; all distances and this sentinel are exact in f64.
+        constexpr ll inf = 1LL << 32;
+        auto result = ::zero_one_bfs(value.native(), start, static_cast<double>(inf));
+        return CheckedShortestPath(ShortestPathResult<i128>{vector<i128>(result.dist.begin(), result.dist.end()),
+            std::move(result.parent), std::move(result.parent_edge), inf});
+    }
 }
 
 template<class Item>
@@ -3888,6 +4249,17 @@ bool checked_is_tree(const vector<Row>& adjacency) {
     }
 }
 
+template<class Item>
+bool checked_is_tree_real(const vector<vector<Item>>& adjacency) {
+    if (adjacency.empty()) return false;
+    try {
+        auto edges = checked_undirected_edges<double>(adjacency, "is_tree");
+        return checked_is_tree(static_cast<ll>(adjacency.size()), edges, false);
+    } catch (const invalid_argument&) {
+        return false;
+    }
+}
+
 template<class Vertex>
 Graph<> checked_directed_adjacency(const vector<vector<Vertex>>& input, const char* operation) {
     constexpr auto max_size = static_cast<size_t>(numeric_limits<int>::max());
@@ -3905,14 +4277,22 @@ Graph<> checked_directed_adjacency(const vector<vector<Vertex>>& input, const ch
     return graph;
 }
 
-inline pair<bool, vi> checked_topological_order(const CheckedGraph& value) {
+template<class Cost>
+pair<bool, vi> checked_topological_order(const CheckedGraphAs<Cost>& value) {
     if (!value.directed()) return {false, {}};
     auto result = ::topological_sort(value.native());
     if (!result) return {false, {}};
     return {true, std::move(*result)};
 }
 
-inline pair<bool, vi> checked_grundy_dag(const Graph<ll>& graph) {
+template<class Cost>
+optional<vi> checked_topological_sort(const CheckedGraphAs<Cost>& value) {
+    if (!value.directed()) return nullopt;
+    return ::topological_sort(value.native());
+}
+
+template<class Cost>
+pair<bool, vi> checked_grundy_dag(const Graph<Cost>& graph) {
     auto result = ::grundy_dag(graph);
     if (!result) return {false, {}};
     return {true, std::move(*result)};
@@ -3923,12 +4303,13 @@ pair<bool, vi> checked_grundy_dag(const vector<vector<Vertex>>& input) {
     return checked_grundy_dag(checked_directed_adjacency(input, "grundy_dag"));
 }
 
-inline vvi checked_condensation_graph(const Graph<ll>& graph) {
+template<class Cost>
+vvi checked_condensation_graph(const Graph<Cost>& graph) {
     return ::to_adjacency_list(::condensation_graph(graph, ::strongly_connected_components(graph)));
 }
 
-template<class Index>
-vvi checked_condensation_graph(const Graph<ll>& graph, const vector<Index>& ids) {
+template<class Cost, class Index>
+vvi checked_condensation_graph(const Graph<Cost>& graph, const vector<Index>& ids) {
     if (static_cast<size_t>(graph.n) != ids.size())
         throw invalid_argument("condensation_graph: expected one component ID per vertex");
     auto components = ::strongly_connected_components(graph);
@@ -4022,6 +4403,51 @@ public:
     }
 };
 
+namespace ac_graph_detail {
+template<class Sum>
+class CheckedRealLowestCommonAncestor {
+    LowestCommonAncestor<Sum> ancestors_;
+    int vertex(ll v) const { return checked_distance_vertex(v, size()); }
+    static double weight(const Sum& sum) { return sum.value("lowest_common_ancestor: distance does not fit in f64"); }
+
+public:
+    CheckedRealLowestCommonAncestor() = default;
+    explicit CheckedRealLowestCommonAncestor(const CheckedGraphAs<double>& tree, ll root = 0)
+        : ancestors_(checked_native_tree(tree, root, "lowest_common_ancestor"), static_cast<int>(root),
+                     [](Sum prefix, double cost) { prefix += cost; return prefix; }) {}
+
+    int size() const { return static_cast<int>(ancestors_.depth.size()); }
+    vector<vi> up() const { return ancestors_.up; }
+    vi depths() const { return ancestors_.depth; }
+    vector<double> root_distances() const {
+        vector<double> result;
+        result.reserve(size());
+        for (const auto& sum : ancestors_.root_distance) result.push_back(weight(sum));
+        return result;
+    }
+    int depth(ll v) const { return ancestors_.depth[vertex(v)]; }
+    double root_distance(ll v) const { return weight(ancestors_.root_distance[vertex(v)]); }
+    int query(ll a, ll b) const { return ancestors_.query(vertex(a), vertex(b)); }
+    int kth_ancestor(ll v, ll steps) const {
+        const int id = vertex(v);
+        if (steps < 0) throw out_of_range("lowest_common_ancestor: negative steps");
+        if (steps > ancestors_.depth[id]) return -1;
+        return ancestors_.kth_ancestor(id, static_cast<int>(steps));
+    }
+    int distance_edges(ll a, ll b) const {
+        const int u = vertex(a), v = vertex(b), w = ancestors_.query(u, v);
+        return (ancestors_.depth[u] - ancestors_.depth[w]) + (ancestors_.depth[v] - ancestors_.depth[w]);
+    }
+    double distance_cost(ll a, ll b) const {
+        const int u = vertex(a), v = vertex(b), w = ancestors_.query(u, v);
+        const auto& prefix = ancestors_.root_distance;
+        Sum result = prefix[u] - prefix[w];
+        result += prefix[v] - prefix[w];
+        return weight(result);
+    }
+};
+}  // namespace ac_graph_detail
+
 /// Compute one state for every root of a nonempty undirected tree, without recursion.
 /// merge(left, right) is associative with the supplied identity. finish(merged, v)
 /// adds vertex v. lift(state, edge) sends a finished state from edge.from to edge.to.
@@ -4114,12 +4540,30 @@ std::vector<State> checked_rerooting(const std::vector<std::vector<Vertex>>& adj
                        std::move(finish), static_cast<int>(root));
 }
 
-template<class State, class Merge, class Lift, class Finish>
-std::vector<State> checked_rerooting(const CheckedGraph& tree, State identity, Merge merge,
+template<class Item, class State, class Merge, class Lift, class Finish>
+requires requires { typename std::tuple_size<Item>::type; } && (std::tuple_size_v<Item> == 2)
+std::vector<State> checked_rerooting(const std::vector<std::vector<Item>>& adjacency,
+                                    State identity, Merge merge, Lift lift, Finish finish,
+                                    long long root) {
+    using Weight = std::tuple_element_t<1, Item>;
+    using CallbackCost = std::conditional_t<std::is_floating_point_v<Weight>, Weight, ll>;
+    auto tree = checked_query_tree(adjacency, root, "rerooting");
+    auto send = [&](const State& state, const typename decltype(tree)::edge_type& edge) {
+        if constexpr (is_invocable_v<Lift&, const State&, int, int, CallbackCost, int>)
+            return std::invoke(lift, state, edge.from, edge.to, static_cast<CallbackCost>(edge.cost), edge.id);
+        else
+            return std::invoke(lift, state, edge.from, edge.to);
+    };
+    return ::rerooting(tree, std::move(identity), std::move(merge), send,
+                       std::move(finish), static_cast<int>(root));
+}
+
+template<class Cost, class State, class Merge, class Lift, class Finish>
+std::vector<State> checked_rerooting(const CheckedGraphAs<Cost>& tree, State identity, Merge merge,
                                     Lift lift, Finish finish, ll root) {
     const auto& native = checked_native_tree(tree, root, "rerooting");
-    auto send = [&](const State& state, const Edge<ll>& edge) {
-        if constexpr (is_invocable_v<Lift&, const State&, int, int, ll, int>)
+    auto send = [&](const State& state, const Edge<Cost>& edge) {
+        if constexpr (is_invocable_v<Lift&, const State&, int, int, Cost, int>)
             return std::invoke(lift, state, edge.from, edge.to, edge.cost, edge.id);
         else
             return std::invoke(lift, state, edge.from, edge.to);
