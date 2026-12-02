@@ -75,6 +75,7 @@ public:
         return left;
     }
     bool operator==(const ExactBinary64Sum&) const = default;
+    bool is_negative() const { return words_.back() >> 63; }
 
     bool operator<(const ExactBinary64Sum& other) const noexcept {
         const bool negative = words_.back() >> 63, other_negative = other.words_.back() >> 63;

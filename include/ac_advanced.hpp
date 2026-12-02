@@ -367,18 +367,22 @@ public:
     T mex(T value = T{}) const { return values_.mex(value); }
 
     std::pair<bool, T> next(T value) const {
-        const auto found = values_.next(value);
+        const auto found = try_next(value);
         return {found.has_value(), found.value_or(0)};
     }
 
     std::pair<bool, T> prev(T value) const {
-        const auto found = values_.prev(value);
+        const auto found = try_prev(value);
         return {found.has_value(), found.value_or(0)};
     }
+
+    std::optional<T> try_next(T value) const { return values_.next(value); }
+    std::optional<T> try_prev(T value) const { return values_.prev(value); }
 
     std::vector<std::pair<T, T>> intervals() const {
         return {values_.begin(), values_.end()};
     }
+    const IntervalSet<T>& interval_view() const { return values_; }
 };
 
 using CheckedIntervalSet = CheckedIntervalSetAs<long long>;

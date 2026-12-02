@@ -124,10 +124,21 @@ public:
     }
 
     pair<bool, T> kth() const {
+        const auto value = try_kth();
+        return {value.has_value(), value.value_or(T{})};
+    }
+
+    optional<T> try_kth() const {
         const auto value = values_.kth();
-        if constexpr (real) return {value.has_value(), value.value_or(Key{}).value};
-        else return {value.has_value(), static_cast<T>(value.value_or(0))};
+        if (!value) return nullopt;
+        if constexpr (real) return value->value;
+        else return static_cast<T>(*value);
     }
 };
 
 using CheckedKSmallestSum = CheckedKSmallestSumAs<ll>;
+
+namespace ac_detail::algorithm {
+using ::CheckedKSmallestSumAs;
+using ::CheckedKSmallestSum;
+}

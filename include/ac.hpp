@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <bit>
 #include <bitset>
 #include <cmath>
 #include <cctype>
@@ -306,6 +307,23 @@ inline ll checked_ll(i128 value, const char* operation) {
     return static_cast<ll>(value);
 }
 
+inline ll checked_ipow(ll base, ll exp) {
+    if (exp < 0) throw invalid_argument("ipow: exp must be non-negative");
+    ll result = 1;
+    while (exp > 0) {
+        if (exp & 1) {
+            result = ac_detail::checked_ll(
+                static_cast<i128>(result) * base, "ipow");
+        }
+        exp >>= 1;
+        if (exp > 0) {
+            base = ac_detail::checked_ll(
+                static_cast<i128>(base) * base, "ipow");
+        }
+    }
+    return result;
+}
+
 inline i128 checked_add_i128(i128 a, i128 b, const char* operation) {
     i128 result;
     if (__builtin_add_overflow(a, b, &result)) {
@@ -322,6 +340,7 @@ inline i128 checked_mul_i128(i128 a, i128 b, const char* operation) {
     return result;
 }
 }  // namespace ac_detail
+
 
 // @acf fn mul_mod — (ll a, ll b, ll m) -> ll / (Mint a, b) -> Mint — mod 上の掛け算
 
@@ -3564,6 +3583,20 @@ concept PrefixScanScalar = std::same_as<T, int> || std::same_as<T, long long>
     || std::same_as<T, double> || std::same_as<T, bool>;
 }  // namespace ac_detail
 
+namespace ac_detail {
+template<class T, class A, class F>
+vector<A> prefix_scan_values(const vector<T>& a, A initial, F&& op) {
+    vector<A> result;
+    result.reserve(a.size() + 1);
+    result.push_back(initial);
+    for (const T value : a) {
+        initial = std::invoke(op, A(initial), T(value));
+        result.push_back(initial);
+    }
+    return result;
+}
+}
+
 // @acf fn prefix_scan — (const vector<T>& a, A initial, F&& op) -> vector<A> — 初期値と各要素の処理後の累積値を返す
 
 /// 初期値に先頭から順に演算を適用し、途中の累積値をすべて返す。
@@ -3574,14 +3607,7 @@ concept PrefixScanScalar = std::same_as<T, int> || std::same_as<T, long long>
 template <ac_detail::PrefixScanScalar T, ac_detail::PrefixScanScalar A, class F>
 requires std::same_as<std::invoke_result_t<F&, A, T>, A>
 vector<A> prefix_scan(const vector<T>& a, A initial, F&& op) {
-    vector<A> result;
-    result.reserve(a.size() + 1);
-    result.push_back(initial);
-    for (const T value : a) {
-        initial = std::invoke(op, A(initial), T(value));
-        result.push_back(initial);
-    }
-    return result;
+    return ac_detail::prefix_scan_values(a, initial, std::forward<F>(op));
 }
 
 // @acf fn prefix_sum2d — (const vector<vector<T>>& a) -> vector<vector<T>> — 2次元累積和。返り値は (H+1)×(W+1)
@@ -3808,7 +3834,7 @@ reduced_shape_t<T> copy_like(const T& value) {
 }
 
 template <class Out, class In, class Compare>
-void extreme_assign(Out& out, const In& in, Compare compare) {
+void extreme_assign(Out&& out, const In& in, Compare compare) {
     if constexpr (ac_detail::io::is_range_v<bare_t<In>>) {
         auto out_it = std::begin(out);
         auto in_it = std::begin(in);
@@ -4198,7 +4224,8 @@ T kuma_sum_cast(const Leaf& value) {
 template<bool Product, class T, class Range, class Projection>
 T kuma_reduce(const Range& values, Projection&& projection, const char* operation) {
     if constexpr (ac_detail::io::is_range_v<bare_t<Range>>) {
-        T accumulator = T(Product ? 1 : 0);
+        T accumulator{};
+        if constexpr (Product) accumulator = T(1);
         for (const auto& value : values) {
             const T next = kuma_reduce<Product, T>(value, projection, operation);
             if constexpr (is_integral_v<T>) {
@@ -5224,6 +5251,7 @@ swap_key_value(const R& values) {
 }
 
 namespace ac_detail::algorithm {
+
 template <class R>
 using range_value_t = decay_t<decltype(*std::begin(declval<const R&>()))>;
 }  // namespace ac_detail::algorithm
