@@ -167,6 +167,8 @@ public:
     CheckedSlidingWindowAggregation(const std::vector<T>& values, T identity, Op op)
         : queue_(values, std::move(identity), std::move(op)) {}
 
+    static std::size_t initial_capacity() { return std::vector<typename Queue::Entry>{}.max_size(); }
+
     long long size() const {
         if (queue_.size() > static_cast<unsigned long long>(std::numeric_limits<long long>::max()))
             throw std::overflow_error("sliding_window_aggregation: size does not fit in i64");
@@ -178,7 +180,17 @@ public:
     T prod() const { return queue_.prod(); }
 
     void reserve(long long capacity) {
-        if (capacity < 0 || static_cast<unsigned long long>(capacity) > std::numeric_limits<std::size_t>::max())
+        reserve_wide(capacity);
+    }
+
+    template<class I>
+    requires (std::numeric_limits<I>::is_integer && !std::is_same_v<I, bool>)
+    void reserve_wide(I capacity) {
+        bool valid = true;
+        if constexpr (std::numeric_limits<I>::is_signed) valid = capacity >= 0;
+        if constexpr (std::numeric_limits<I>::digits > std::numeric_limits<std::size_t>::digits)
+            valid = valid && capacity <= static_cast<I>(std::numeric_limits<std::size_t>::max());
+        if (!valid)
             throw std::out_of_range("sliding_window_aggregation: invalid capacity");
         queue_.reserve(static_cast<std::size_t>(capacity));
     }
@@ -213,44 +225,62 @@ public:
     }
 };
 
+namespace ac_detail::algorithm {
+#ifdef __SIZEOF_INT128__
+using IntervalSetWideSize = unsigned __int128;
+#else
+using IntervalSetWideSize = std::uint64_t;
+#endif
+}
+
 // @acf fn IntervalSet — () -> IntervalSet<T> — 半開区間の集合・mex・次/前の整数
 /// 整数集合を交わらない半開区間[l,r)として管理します。隣接区間は自動で結合します。
-/// insert(l,r)、erase(l,r)は実際に増減した整数の個数(uint64_t)を返します。
+/// insert(l,r)、erase(l,r)は実際に増減した整数の個数を返します。
 /// contains(x)・mex(x)・next(x)・prev(x)は区間数Kに対してO(log K)です。
-/// 座標Tはbool以外の64bit以下の整数型です。区間はl<=r、空区間は変更なしです。
+/// 座標Tはbool以外の64bit以下の整数型、または128bit整数型です。区間はl<=r、空区間は変更なしです。
 /// Tの最大値は右端や検索位置には使えますが、集合の要素としては格納できません。
 /// insert/eraseはO(log K + M log K)、Mは操作で触れる区間数です。
-/// sizeは登録した整数の個数をuint64_tで返します。next/prevの不在はnulloptです。
+/// sizeの戻り値は64bit以下の座標ではuint64_t、128bit座標では符号なし128bitです。next/prevの不在はnulloptです。
 template <class T = long long>
 class IntervalSet {
-    template<class> friend class CheckedIntervalSetAs;
-    static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool> && sizeof(T) <= 8,
-                  "IntervalSet<T> requires an integer type up to 64 bits");
-    std::map<T, T> intervals_;
-    std::uint64_t count_ = 0;
+    template<class, class> friend class CheckedIntervalSetAs;
+    using WideSize = ac_detail::algorithm::IntervalSetWideSize;
+    static_assert(std::numeric_limits<T>::is_integer && !std::is_same_v<T, bool> && sizeof(T) <= sizeof(WideSize),
+                  "IntervalSet<T> requires a supported integer type");
+    static constexpr bool wide_coordinates = sizeof(T) > sizeof(std::uint64_t);
 
-    static std::uint64_t length(T l, T r) {
-        using U = std::make_unsigned_t<T>;
-        return static_cast<std::uint64_t>(static_cast<U>(static_cast<U>(r) - static_cast<U>(l)));
+public:
+    using size_type = std::conditional_t<wide_coordinates, WideSize, std::uint64_t>;
+    using const_iterator = typename std::map<T, T>::const_iterator;
+
+private:
+    std::map<T, T> intervals_;
+    size_type count_ = 0;
+
+    static size_type length(T l, T r) {
+        if constexpr (wide_coordinates) {
+            return static_cast<size_type>(r) - static_cast<size_type>(l);
+        } else {
+            using U = std::make_unsigned_t<T>;
+            return static_cast<U>(static_cast<U>(r) - static_cast<U>(l));
+        }
     }
 
 public:
-    using const_iterator = typename std::map<T, T>::const_iterator;
-
     bool empty() const { return intervals_.empty(); }
-    std::uint64_t size() const { return count_; }
+    size_type size() const { return count_; }
     std::size_t interval_count() const { return intervals_.size(); }
     const_iterator begin() const { return intervals_.begin(); }
     const_iterator end() const { return intervals_.end(); }
     void clear() { intervals_.clear(); count_ = 0; }
 
-    std::uint64_t insert(T l, T r) {
+    size_type insert(T l, T r) {
         if (r < l) throw std::invalid_argument("IntervalSet: l must not exceed r");
         if (l == r) return 0;
         auto it = intervals_.lower_bound(l);
         if (it != intervals_.begin() && std::prev(it)->second >= l) --it;
         T left = l, right = r;
-        std::uint64_t covered = 0;
+        size_type covered = 0;
         while (it != intervals_.end() && it->first <= right) {
             left = std::min(left, it->first);
             right = std::max(right, it->second);
@@ -263,12 +293,12 @@ public:
         return added;
     }
 
-    std::uint64_t erase(T l, T r) {
+    size_type erase(T l, T r) {
         if (r < l) throw std::invalid_argument("IntervalSet: l must not exceed r");
         if (l == r) return 0;
         auto it = intervals_.upper_bound(l);
         if (it != intervals_.begin()) --it;
-        std::uint64_t removed = 0;
+        size_type removed = 0;
         while (it != intervals_.end() && it->first < r) {
             const T a = it->first, b = it->second;
             if (b <= l) { ++it; continue; }
@@ -330,15 +360,39 @@ public:
     }
 };
 
-template<class T>
+namespace ac_detail::algorithm {
+template<class T, class Wide>
+requires (std::numeric_limits<T>::is_integer && std::numeric_limits<Wide>::is_integer)
+T checked_interval_endpoint(Wide endpoint) {
+    if constexpr (std::numeric_limits<Wide>::is_signed) {
+        if (endpoint < 0) {
+            if constexpr (!std::numeric_limits<T>::is_signed) {
+                throw std::out_of_range("interval_set: endpoint does not fit the coordinate type");
+            } else if constexpr (std::numeric_limits<Wide>::digits > std::numeric_limits<T>::digits) {
+                if (endpoint < static_cast<Wide>(std::numeric_limits<T>::lowest()))
+                    throw std::out_of_range("interval_set: endpoint does not fit the coordinate type");
+            }
+            return static_cast<T>(endpoint);
+        }
+    }
+    if constexpr (std::numeric_limits<Wide>::digits > std::numeric_limits<T>::digits) {
+        if (endpoint > static_cast<Wide>(std::numeric_limits<T>::max()))
+            throw std::out_of_range("interval_set: endpoint does not fit the coordinate type");
+    }
+    return static_cast<T>(endpoint);
+}
+}
+
+template<class T, class Count = long long>
 class CheckedIntervalSetAs {
+    static_assert(std::is_same_v<Count, long long> || std::is_same_v<Count, unsigned long long>
+                  || std::is_same_v<Count, ac_detail::algorithm::IntervalSetWideSize>);
+    using Size = typename IntervalSet<T>::size_type;
     IntervalSet<T> values_;
 
-public:
-    long long insert(T left, T right) {
-        if (right < left) throw std::invalid_argument("interval_set: left must not exceed right");
+    void require_room(T left, T right) const {
         auto added = values_.length(left, right);
-        const auto room = static_cast<std::uint64_t>(std::numeric_limits<long long>::max()) - values_.size();
+        const auto room = static_cast<Size>(std::numeric_limits<Count>::max()) - values_.size();
         if (added > room) {
             const auto& intervals = values_.intervals_;
             auto item = intervals.lower_bound(left);
@@ -348,19 +402,26 @@ public:
                 const auto overlap_right = std::min(right, item->second);
                 if (overlap_left < overlap_right) added -= values_.length(overlap_left, overlap_right);
             }
-            if (added > room) throw std::overflow_error("interval_set: size does not fit in i64");
+            if (added > room) throw std::overflow_error(std::is_same_v<Count, long long>
+                ? "interval_set: size does not fit in i64" : "interval_set: size does not fit in u64");
         }
-        return static_cast<long long>(values_.insert(left, right));
     }
 
-    long long erase(T left, T right) {
-        return static_cast<long long>(values_.erase(left, right));
+public:
+    Count insert(T left, T right) {
+        if (right < left) throw std::invalid_argument("interval_set: left must not exceed right");
+        if constexpr (std::numeric_limits<Count>::digits < std::numeric_limits<Size>::digits) require_room(left, right);
+        return static_cast<Count>(values_.insert(left, right));
+    }
+
+    Count erase(T left, T right) {
+        return static_cast<Count>(values_.erase(left, right));
     }
 
     void clear() { values_.clear(); }
     bool empty() const { return values_.empty(); }
-    long long size() const { return static_cast<long long>(values_.size()); }
-    long long interval_count() const { return static_cast<long long>(values_.interval_count()); }
+    Count size() const { return static_cast<Count>(values_.size()); }
+    Count interval_count() const { return static_cast<Count>(values_.interval_count()); }
     bool contains(T value) const { return values_.contains(value); }
     bool contains(T left, T right) const { return values_.contains(left, right); }
     bool intersects(T left, T right) const { return values_.intersects(left, right); }
