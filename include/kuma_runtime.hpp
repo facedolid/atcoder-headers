@@ -3308,6 +3308,7 @@ template<class T> inline constexpr bool is_borrowed_pairwise_view = false;
 template<class C, bool PairRow>
 inline constexpr bool is_borrowed_pairwise_view<BorrowedPairwiseView<C, PairRow>> = true;
 
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<bool FlatPair, bool PairRow = false, class R>
 decltype(auto) cpp_member_pairwise_view(R&& values) {
     using C = std::remove_cvref_t<R>;
@@ -3321,6 +3322,7 @@ decltype(auto) cpp_member_pairwise_view(R&& values) {
         return std::forward<R>(values).pairwise_view();
     }
 }
+#endif // kuma_gen_without_mixed_sequence_adapters
 
 // Eager adapters preserve left-to-right snapshot semantics in the compiler.
 // Explicit element types materialize vector<bool> proxies and map const keys.
@@ -4864,10 +4866,12 @@ std::optional<long long> cpp_slice_bound(T value) {
     }
     return static_cast<long long>(value);
 }
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class C>
 auto cpp_slice(CppSliceRequest<C> request) {
     return slice(request.values, request.first, request.last, request.stride);
 }
+#endif // kuma_gen_without_mixed_sequence_adapters
 
 // Build a replacement before swapping: overlap and failed copies do not leave
 // the target partially modified. Step-one replacement may change the length.
@@ -5723,6 +5727,7 @@ constexpr decltype(auto) cpp_member_pairwise(R&& values) {
     else
         return kuma_rt::pairwise_copy(std::forward<R>(values));
 }
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class R>
 decltype(auto) cpp_member_enumerate(R&& values) {
     if constexpr (requires { std::forward<R>(values).enumerate(); })
@@ -5739,6 +5744,7 @@ decltype(auto) cpp_member_enumerate(R&& values, A0&& a0, Rest&&... rest) {
     else
         static_assert(sizeof...(Rest) == 0, "Kuma enumerate fallback accepts at most one start value");
 }
+#endif // kuma_gen_without_mixed_sequence_adapters
 } // namespace kuma_rt
 
 namespace kuma_rt {
