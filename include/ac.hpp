@@ -2992,33 +2992,36 @@ optional<GridBounds> grid_bounds_if(const Grid& grid, Pred pred) {
 }
 
 namespace ac_detail::grid {
-inline int checked_rect_endpoint(ll endpoint) {
-    if (endpoint < numeric_limits<int>::min() || endpoint > numeric_limits<int>::max())
+inline int checked_rect_endpoint(auto endpoint) {
+    if constexpr (numeric_limits<decltype(endpoint)>::is_signed)
+        if (endpoint < numeric_limits<int>::min())
+            throw out_of_range("for_rect: endpoint does not fit i32");
+    if (endpoint > numeric_limits<int>::max())
         throw out_of_range("for_rect: endpoint does not fit i32");
     return static_cast<int>(endpoint);
 }
 
 template<class Grid>
-void check_kuma_rect(const Grid& grid, ll top, ll bottom, ll left, ll right) {
-    if (top < 0 || bottom < top || std::cmp_greater(bottom, grid.size())
-            || left < 0 || right < left || bottom > numeric_limits<int>::max()
+void check_kuma_rect(const Grid& grid, auto top, auto bottom, auto left, auto right) {
+    if (top < 0 || bottom < 0 || left < 0 || right < 0 || bottom < top || right < left
+            || static_cast<u128>(bottom) > grid.size() || bottom > numeric_limits<int>::max()
             || right > numeric_limits<int>::max())
         throw out_of_range("grid rectangle: invalid bounds");
-    for (ll row = top; row < bottom; ++row)
-        if (std::cmp_greater(right, grid[row].size()))
+    for (auto row = static_cast<size_t>(top); row < static_cast<size_t>(bottom); ++row)
+        if (static_cast<u128>(right) > grid[row].size())
             throw out_of_range("grid rectangle: column is outside a selected row");
 }
 
 template<class Grid, class T>
-void checked_fill_rect(Grid& grid, ll top, ll left, ll bottom, ll right, const T& value) {
+void checked_fill_rect(Grid& grid, auto top, auto left, auto bottom, auto right, const T& value) {
     check_kuma_rect(grid, top, bottom, left, right);
     if constexpr (requires { ::fill_rect(grid, 0, 0, 0, 0, value); }) {
         ::fill_rect(grid, static_cast<int>(top), static_cast<int>(left),
                     static_cast<int>(bottom), static_cast<int>(right), value);
     } else {
         // Some standard-library versions do not model indirectly_writable for vector<bool>.
-        for (ll row = top; row < bottom; ++row)
-            for (ll col = left; col < right; ++col) grid[row][col] = value;
+        for (auto row = static_cast<size_t>(top); row < static_cast<size_t>(bottom); ++row)
+            for (auto col = static_cast<size_t>(left); col < static_cast<size_t>(right); ++col) grid[row][col] = value;
     }
 }
 
@@ -3026,7 +3029,7 @@ struct KumaGridBounds {
     bool found;
     int top, left, bottom, right;
 
-    bool contains(ll row, ll col) const {
+    bool contains(auto row, auto col) const {
         return found && top <= row && row <= bottom && left <= col && col <= right;
     }
 };
@@ -8064,14 +8067,16 @@ auto zip_longest(R&& a, S&& b) {
 /// 符号付き・符号なしの整数値を、所有する降順比較キーに包む。`sorted_by` のキーに使うと、その成分だけ降順になる。
 /// 比較は値の否定を使わず、逆順の `<` で行う。tuple・pairの他成分は通常の昇順のまま。
 namespace ac {
-template <std::integral T>
+template <class T>
+requires (std::integral<T> || std::same_as<T, i128> || std::same_as<T, u128>)
 struct descending_integral_key {
     T value{};
     friend constexpr bool operator<(descending_integral_key lhs, descending_integral_key rhs) {
         return rhs.value < lhs.value;
     }
 };
-template <std::integral T>
+template <class T>
+requires (std::integral<T> || std::same_as<T, i128> || std::same_as<T, u128>)
 constexpr descending_integral_key<T> desc(T value) {
     return {value};
 }
