@@ -25,6 +25,9 @@
 #define KUMA_HAS_PBDS 1
 #endif
 
+// The mixed reference-binding checks also work when Point is not included.
+template<class T, std::size_t N> struct Point;
+
 namespace kuma_rt {
 
 inline std::vector<std::string> split_string_separator(std::string_view source,
@@ -1500,6 +1503,53 @@ template<class... Ts> struct is_associative<std::unordered_set<Ts...>> : std::tr
 template<class... Ts> struct is_associative<std::unordered_multiset<Ts...>> : std::true_type {};
 template<class... Ts> struct is_associative<std::unordered_map<Ts...>> : std::true_type {};
 template<class... Ts> struct is_associative<std::unordered_multimap<Ts...>> : std::true_type {};
+
+template<class T> struct is_reference_list : std::false_type {};
+template<class T, class A> struct is_reference_list<std::list<T, A>> : std::true_type {};
+
+template<class T> struct is_reference_point : std::false_type {};
+template<class T, std::size_t N> struct is_reference_point<::Point<T, N>> : std::true_type {};
+
+template<class T> T& reference_binding_lvalue(T&& value) {
+    static_assert(std::is_lvalue_reference_v<T>, "ref binding requires an lvalue");
+    return value;
+}
+
+template<class T> T& reference_binding_product(T&& value) {
+    using U = std::remove_cvref_t<T>;
+    constexpr bool custom_tuple = requires { std::tuple_size<U>::value; };
+    static_assert(is_tuple<U>::value || is_fixed_array<U>::value || is_reference_point<U>::value
+                  || (std::is_aggregate_v<U> && !custom_tuple),
+                  "ref binding requires a standard pair, tuple, fixed array, Point or aggregate");
+    return reference_binding_lvalue(std::forward<T>(value));
+}
+
+template<class Declared, class Parent, class T>
+decltype(auto) reference_binding_field(Parent&, T& field) {
+    static_assert(!std::is_reference_v<Declared>,
+                  "ref binding cannot prove the lifetime of a stored C++ reference");
+    if constexpr (std::is_const_v<Parent>) return std::as_const(field);
+    else return (field);
+}
+
+template<class T> T& reference_binding_index_source(T&& value) {
+    using U = std::remove_cvref_t<T>;
+    static_assert(std::is_array_v<U> || is_fixed_array<U>::value || is_reference_point<U>::value,
+                  "ref binding subscripts require a fixed array or Point in mixed Kuma");
+    return reference_binding_lvalue(std::forward<T>(value));
+}
+
+template<class T> T& reference_binding_range(T&& value) {
+    using U = std::remove_cvref_t<T>;
+    constexpr bool owning_range = std::is_array_v<U> || is_fixed_array<U>::value || is_vector<U>::value
+                                  || is_deque<U>::value || is_reference_list<U>::value || is_associative<U>::value;
+    static_assert(owning_range, "ref loop requires a named owning array or standard container");
+    if constexpr (owning_range)
+        static_assert(std::is_lvalue_reference_v<std::ranges::range_reference_t<T>>,
+                      "ref loop cannot bind to a copied element or proxy");
+    return reference_binding_lvalue(std::forward<T>(value));
+}
+
 
 template<class Storage>
 class CheckedRangeStorage {
