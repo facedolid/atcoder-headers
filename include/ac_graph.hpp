@@ -103,7 +103,7 @@ public:
         if (!directed) adj[to].push_back(edge_type{to, from, cost, id});
         return id;
     }
-
+    template<class Keep> Graph filtered_edges(Keep&& keep) const;
     /// 有向グラフの全辺を逆向きにしたグラフを返す。無向グラフはコピーを返す。
     Graph reversed() const {
         if (!directed) return *this;
@@ -3569,7 +3569,7 @@ class CheckedGraphAs {
 public:
     explicit CheckedGraphAs(ll n = 0, bool directed = false)
         : graph_(checked_walk_size(n, "graph"), directed) {}
-
+    template<class Keep> CheckedGraphAs filtered_edges(Keep&& keep) const;
     const Graph<Cost>& native() const { return graph_; }
     int size() const { return graph_.n; }
     bool empty() const { return graph_.empty(); }
@@ -4807,3 +4807,216 @@ public:
 };
 using CheckedMinCostFlow = CheckedMinCostFlowAs<long long, long long>;
 #endif // AC_HAS_ACL
+
+// Select registered edges in input order; keep the original IDs and direction mode.
+template<class Cost> template<class Keep>
+Graph<Cost> Graph<Cost>::filtered_edges(Keep&& keep) const {
+    static_assert(same_as<decltype(keep(declval<const edge_type&>().from,
+                                        declval<const edge_type&>().to,
+                                        declval<const edge_type&>().cost,
+                                        declval<const edge_type&>().id)), bool>);
+    Graph result(n, directed);
+    for (const auto& edge : edges)
+        if (keep(edge.from, edge.to, edge.cost, edge.id))
+            result.add_edge(edge.from, edge.to, edge.cost, edge.id);
+    return result;
+}
+
+template<class Cost> template<class Keep>
+ac_graph_detail::CheckedGraphAs<Cost> ac_graph_detail::CheckedGraphAs<Cost>::filtered_edges(Keep&& keep) const {
+    CheckedGraphAs result;
+    result.graph_ = graph_.filtered_edges(std::forward<Keep>(keep));
+    return result;
+}
+
+namespace ac_graph_detail {
+// Check before narrowing and keep the older grid and path helpers unchanged.
+template<class Index>
+requires (numeric_limits<Index>::is_integer)
+int checked_if_vertex(Index v, int size, const char* operation) {
+    if (v < 0 || v >= size) throw out_of_range(operation);
+    return static_cast<int>(v);
+}
+
+template<class Sources>
+vi checked_if_sources(const Sources& sources, int size, const char* operation) {
+    if constexpr (numeric_limits<Sources>::is_integer) {
+        return {checked_if_vertex(sources, size, operation)};
+    } else {
+        vi result;
+        if constexpr (requires { sources.size(); }) result.reserve(sources.size());
+        for (const auto& source : sources) result.push_back(checked_if_vertex(source, size, operation));
+        return result;
+    }
+}
+
+template <class Grid, class CanMove, class Dirs>
+ShortestPathResult<ll> grid_bfs_move_impl(const Grid& grid, const vi& sources,
+                                     CanMove& can_move, const Dirs& dirs) {
+    const int h = grid_h(grid);
+    const int w = grid_w(grid);
+    assert(w > 0);
+    const int n = h * w;
+    constexpr ll INF = numeric_limits<ll>::max() / 4;
+    ShortestPathResult<ll> result{vll(n, INF), vi(n, -1), vi(n, -1), INF};
+    queue<int> que;
+    for (int source : sources) {
+        assert(0 <= source && source < n);
+        if (result.dist[source] == 0) continue;
+        result.dist[source] = 0;
+        que.push(source);
+    }
+    while (!que.empty()) {
+        const int u = que.front();
+        que.pop();
+        const auto [r, c] = grid_rc(u, w);
+        for (const auto& [dr, dc] : dirs) {
+            const ll nr = r + dr, nc = c + dc;
+            if (out_grid(nr, nc, h, w)) continue;
+            const int v = grid_id(nr, nc, w);
+            if (result.dist[v] != INF) continue;
+            if (!can_move(r, c, nr, nc)) continue;
+            result.dist[v] = result.dist[u] + 1;
+            result.parent[v] = u;
+            que.push(v);
+        }
+    }
+    return result;
+}
+
+template<class Starts>
+vi checked_grid_if_starts(const Starts& starts, int height, int width) {
+    vi result;
+    if constexpr (requires { starts.size(); }) result.reserve(starts.size());
+    for (const auto& start : starts) {
+        if constexpr (numeric_limits<remove_cvref_t<decltype(start)>>::is_integer) {
+            result.push_back(checked_if_vertex(start, height * width, "grid_bfs_if: invalid source"));
+        } else {
+            const auto [r, c] = start;
+            const int row = checked_if_vertex(r, height, "grid_bfs_if: invalid source");
+            const int col = checked_if_vertex(c, width, "grid_bfs_if: invalid source");
+            result.push_back(::grid_id(row, col, width));
+        }
+    }
+    return result;
+}
+
+template<class Grid, class Starts, class CanMove, class Dirs = decltype(kGrid4)>
+requires (!numeric_limits<Starts>::is_integer)
+CheckedGridBfs checked_grid_bfs_if(const Grid& board, const Starts& starts,
+                                   CanMove can_move, const Dirs& dirs = kGrid4) {
+    const auto [height, width] = checked_grid_shape(board);
+    const auto ids = checked_grid_if_starts(starts, height, width);
+    const auto offsets = checked_grid_directions(dirs, height, width);
+    return CheckedGridBfs(grid_bfs_move_impl(board, ids, can_move, offsets), height, width);
+}
+
+template<class Grid, class Row, class Col, class CanMove, class Dirs = decltype(kGrid4)>
+requires (numeric_limits<Row>::is_integer && numeric_limits<Col>::is_integer)
+CheckedGridBfs checked_grid_bfs_if(const Grid& board, Row row, Col col,
+                                   CanMove can_move, const Dirs& dirs = kGrid4) {
+    return checked_grid_bfs_if(board, vector<pair<Row, Col>>{{row, col}}, std::move(can_move), dirs);
+}
+
+}  // namespace ac_graph_detail
+
+// @acf fn grid_bfs_if — (盤面, 始点行, 始点列, 移動条件[, 方向]) -> CheckedGridBfs — 隣接マス間の条件付き最短路
+
+/// 現在と移動先の座標を受け取る条件を使い、盤面を幅優先探索する。
+/// 例: `grid_bfs_if(vector<string>{".."}, 0, 0, [](auto, auto x, auto, auto nx) { return x < nx; }).distance(0, 1)` は (true, 1)。
+/// 盤面は空でない長方形。始点は0始まりの行と列。方向の既定は上下左右。
+/// 条件は (行, 列, 次の行, 次の列) を受け取る。始点は条件で判定しない。
+/// 戻り値では `distance(r, c)` や `path_to(r, c)` に座標を渡す。
+template<class Grid, class Row, class Col, class CanMove, class Dirs = decltype(kGrid4)>
+requires (numeric_limits<Row>::is_integer && numeric_limits<Col>::is_integer &&
+          requires(CanMove& can_move, const int& y, const int& x, const ll& ny, const ll& nx) {
+              { can_move(y, x, ny, nx) } -> same_as<bool>;
+          })
+auto grid_bfs_if(const Grid& board, Row row, Col col, CanMove can_move, const Dirs& dirs = kGrid4) {
+    return ac_graph_detail::checked_grid_bfs_if(board, row, col, std::move(can_move), dirs);
+}
+
+namespace ac_graph_detail {
+template<class T>
+concept GridBfsStart = numeric_limits<T>::is_integer || requires(const T& start) {
+    requires std::tuple_size<T>::value == 2;
+    requires numeric_limits<std::remove_cvref_t<decltype(std::get<0>(start))>>::is_integer;
+    requires numeric_limits<std::remove_cvref_t<decltype(std::get<1>(start))>>::is_integer;
+};
+}  // namespace ac_graph_detail
+
+template<class Grid, class Starts, class CanMove, class Dirs = decltype(kGrid4)>
+requires (std::ranges::input_range<const Starts> &&
+          ac_graph_detail::GridBfsStart<std::ranges::range_value_t<const Starts>> &&
+          requires(CanMove& can_move, const int& y, const int& x, const ll& ny, const ll& nx) {
+              { can_move(y, x, ny, nx) } -> same_as<bool>;
+          })
+auto grid_bfs_if(const Grid& board, const Starts& starts, CanMove can_move, const Dirs& dirs = kGrid4) {
+    return ac_graph_detail::checked_grid_bfs_if(board, starts, std::move(can_move), dirs);
+}
+
+// @acf fn grid_bfs_dist_if — (盤面, 始点, 移動条件[, 方向]) -> vvl — 条件付きBFSの距離だけを返す
+/// 引数は `grid_bfs_if` と同じ。未到達のマスは -1。
+template<class Grid, class... Args>
+auto grid_bfs_dist_if(const Grid& board, Args&&... args)
+    -> decltype(grid_bfs_if(board, std::forward<Args>(args)...).distances()) {
+    return grid_bfs_if(board, std::forward<Args>(args)...).distances();
+}
+
+// @acf fn bfs_if — (Graph, 始点[, 複数始点], 通行条件) -> ShortestPathResult — 辺を選んで幅優先探索する
+/// `keep(u, v, cost, id)` が真を返す辺だけを使う。元のグラフと辺IDは変えない。
+template<class Cost, class Sources, class Keep>
+auto bfs_if(const Graph<Cost>& graph, const Sources& sources, Keep&& keep) {
+    const auto starts = ac_graph_detail::checked_if_sources(sources, graph.size(), "bfs_if: invalid source");
+    return bfs(graph.filtered_edges(std::forward<Keep>(keep)), starts);
+}
+
+// @acf fn dfs_if — (Graph, 始点[, 複数始点], 通行条件) -> DfsResult — 辺を選んで深さ優先探索する
+/// 通行条件の形式は `bfs_if` と同じ。戻り値は `dfs` と同じ。
+template<class Cost, class Sources, class Keep>
+auto dfs_if(const Graph<Cost>& graph, const Sources& sources, Keep&& keep) {
+    const auto starts = ac_graph_detail::checked_if_sources(sources, graph.size(), "dfs_if: invalid source");
+    return dfs(graph.filtered_edges(std::forward<Keep>(keep)), starts);
+}
+
+// @acf fn dfs_forest_if — (Graph, 通行条件) -> DfsResult — 辺を選んでDFS森を作る
+/// 通行条件の形式は `bfs_if` と同じ。戻り値は `dfs_forest` と同じ。
+template<class Cost, class Keep>
+auto dfs_forest_if(const Graph<Cost>& graph, Keep&& keep) {
+    return dfs_forest(graph.filtered_edges(std::forward<Keep>(keep)));
+}
+
+// @acf fn zero_one_bfs_if — (Graph, 始点, 通行条件[, inf]) -> ShortestPathResult — 辺を選んで0-1 BFSを行う
+/// 通過を許す辺の重みは0または1。通行条件の形式は `bfs_if` と同じ。
+template<class Cost, class Source, class Keep>
+auto zero_one_bfs_if(const Graph<Cost>& graph, Source source, Keep&& keep,
+                     std::type_identity_t<Cost> inf = std::numeric_limits<Cost>::max() / Cost{4}) {
+    const int start = ac_graph_detail::checked_if_vertex(source, graph.size(), "zero_one_bfs_if: invalid source");
+    return zero_one_bfs(graph.filtered_edges(std::forward<Keep>(keep)), start, inf);
+}
+
+// @acf fn dijkstra_if — (Graph, 始点または始点列, 通行条件[, inf]) -> ShortestPathResult — 辺を選んでダイクストラ法を行う
+/// 通過を許す辺の重みは非負。通行条件の形式は `bfs_if` と同じ。
+template<class Cost, class Sources, class Keep>
+auto dijkstra_if(const Graph<Cost>& graph, const Sources& sources, Keep&& keep,
+                 std::type_identity_t<Cost> inf = std::numeric_limits<Cost>::max() / Cost{4}) {
+    const auto starts = ac_graph_detail::checked_if_sources(sources, graph.size(), "dijkstra_if: invalid source");
+    return dijkstra(graph.filtered_edges(std::forward<Keep>(keep)), starts, inf);
+}
+
+// @acf fn bellman_ford_if — (Graph, 始点, 通行条件[, inf]) -> BellmanFordResult — 選んだ辺で負辺を含む最短路を求める
+/// 除外した辺は負閉路判定にも使わない。通行条件の形式は `bfs_if` と同じ。
+template<class Cost, class Source, class Keep>
+auto bellman_ford_if(const Graph<Cost>& graph, Source source, Keep&& keep,
+                     std::type_identity_t<Cost> inf = std::numeric_limits<Cost>::max() / Cost{4}) {
+    const int start = ac_graph_detail::checked_if_vertex(source, graph.size(), "bellman_ford_if: invalid source");
+    return bellman_ford(graph.filtered_edges(std::forward<Keep>(keep)), start, inf);
+}
+
+// @acf fn floyd_warshall_if — (Graph, 通行条件[, inf]) -> AllPairsShortestPath — 選んだ辺で全点対最短路を求める
+/// 通行条件の形式は `bfs_if` と同じ。戻り値は `floyd_warshall` と同じ。
+template<class Cost, class Keep>
+auto floyd_warshall_if(const Graph<Cost>& graph, Keep&& keep,
+                       std::type_identity_t<Cost> inf = std::numeric_limits<Cost>::max() / Cost{4}) {
+    return floyd_warshall(graph.filtered_edges(std::forward<Keep>(keep)), inf);
+}
