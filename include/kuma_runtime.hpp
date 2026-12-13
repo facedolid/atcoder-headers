@@ -6,6 +6,23 @@
 #define AC_NO_PRINT_MACROS
 #endif
 #include "ac.hpp"
+#include "kuma_associative_input.hpp"
+#include "kuma_heap_batch.hpp"
+#include "kuma_heap_order.hpp"
+#include "kuma_integral_cast.hpp"
+#include "kuma_integer_range.hpp"
+#include "kuma_linear_container_input.hpp"
+#include "kuma_sequence_views.hpp"
+#include "kuma_setpq.hpp"
+#include "kuma_sorted_list.hpp"
+#include "kuma_slice.hpp"
+#include "kuma_windows.hpp"
+#ifdef kuma_gen_check_unsigned_input
+#include "kuma_unsigned_input.hpp"
+#endif
+#ifdef kuma_gen_check_ld_input
+#include "kuma_ld_input.hpp"
+#endif
 #include <bit>
 #include <cmath>
 #include <concepts>
@@ -16,60 +33,28 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
-#if __has_include(<ext/pb_ds/assoc_container.hpp>) && __has_include(<ext/pb_ds/tree_policy.hpp>)
-#include <ext/pb_ds/assoc_container.hpp>
-#include <ext/pb_ds/tree_policy.hpp>
-#define KUMA_HAS_PBDS 1
-#endif
-
 // The mixed reference-binding checks also work when Point is not included.
 template<class T, std::size_t N> struct Point;
 
+#ifdef kuma_gen_struct_format
+#include "kuma_struct_format.hpp"
+#endif
+
 namespace kuma_rt {
-
-inline std::vector<std::string> split_string_separator(std::string_view source,
-                                                       std::string_view separator, bool trim_empty) {
-    if (separator.empty()) throw std::invalid_argument("split: separator string must not be empty");
-    std::vector<std::string> fields;
-    std::size_t last_nonempty = 0;
-    std::size_t start = 0;
-    while (true) {
-        const auto end = source.find(separator, start);
-        const auto field = source.substr(start, end == std::string_view::npos ? end : end - start);
-        if (!trim_empty || !fields.empty() || !field.empty()) fields.emplace_back(field);
-        if (!field.empty()) last_nonempty = fields.size();
-        if (end == std::string_view::npos) break;
-        start = end + separator.size();
-    }
-    if (trim_empty) fields.resize(last_nonempty);
-    return fields;
-}
-
-inline std::string join_strings(const std::vector<std::string>& parts, std::string_view separator) {
-    std::string result;
-    std::size_t size = 0;
-    auto add = [&](std::size_t bytes) {
-        if (bytes > result.max_size() - size) throw std::length_error("join: result too large");
-        size += bytes;
+// The adaptor operators compare the underlying container. Inspect that same
+// sequence without popping or copying the adaptor.
+template<class Adaptor>
+const auto& adaptor_contents(const Adaptor& value) {
+    struct Access : Adaptor {
+        static constexpr auto member() { return &Access::c; }
     };
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (i != 0) add(separator.size());
-        add(parts[i].size());
-    }
-    result.reserve(size);
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (i != 0) result.append(separator);
-        result.append(parts[i]);
-    }
-    return result;
+    return value.*(Access::member());
 }
 
-inline std::string join_strings(const std::vector<std::string>& parts, char separator) {
-    return join_strings(parts, std::string_view(&separator, 1));
-}
 // These helpers deliberately do not change the raw ACL overloads.
 template<class Acl = void>
 inline std::vector<int> (suffix_array_bytes)(const std::string& text) {
@@ -134,20 +119,39 @@ inline std::vector<int> (lcp_array_bytes)(const std::string& text, const std::ve
 #endif
 }
 
+template<class I>
+int checked_suffix_upper(I upper) {
+    if (upper < 0 || upper >= std::numeric_limits<int>::max())
+        throw std::out_of_range("suffix_array: upper must be in [0, INT_MAX)");
+    return static_cast<int>(upper);
+}
+
+// Keep the entry points used by existing generated Kuma code.
 template<class T>
 std::vector<int> suffix_array_ints(const std::vector<T>& values, std::optional<long long> upper = std::nullopt) {
 #ifdef AC_HAS_ACL
     if (values.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::length_error("suffix_array: input too large");
-    if (!upper) return ::atcoder::suffix_array(values);
-    if (*upper < 0 || *upper >= std::numeric_limits<int>::max())
-        throw std::out_of_range("suffix_array: upper must be in [0, INT_MAX)");
-    for (const auto value : values) {
-        if (value < 0 || value > *upper)
-            throw std::out_of_range("suffix_array: element must be in [0, upper]");
+    if (upper) {
+        if constexpr ((std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char>)
+                      || std::same_as<T, ::i128> || std::same_as<T, ::u128>) {
+            const auto bound = checked_suffix_upper(*upper);
+            for (const auto value : values) {
+                if (value < 0 || value > bound)
+                    throw std::out_of_range("suffix_array: element must be in [0, upper]");
+            }
+            if constexpr (std::same_as<T, int>) return ::atcoder::suffix_array(values, bound);
+            else return ::atcoder::suffix_array(std::vector<int>(values.begin(), values.end()), bound);
+        } else {
+            throw std::invalid_argument("suffix_array: upper requires an integer array");
+        }
     }
-    if constexpr (std::same_as<T, int>) return ::atcoder::suffix_array(values, static_cast<int>(*upper));
-    else return ::atcoder::suffix_array(std::vector<int>(values.begin(), values.end()), static_cast<int>(*upper));
+    if constexpr (std::same_as<T, char>) {
+        const std::vector<unsigned char> bytes(values.begin(), values.end());
+        return ::atcoder::suffix_array(bytes);
+    } else {
+        return ::atcoder::suffix_array(values);
+    }
 #else
     static_assert(!std::is_same_v<T, T>, "Kuma suffix_array requires AtCoder Library (ACL)");
     return {};
@@ -183,11 +187,18 @@ std::vector<int> lcp_array_ints(const std::vector<T>& values, const std::vector<
                 throw std::invalid_argument("lcp_array: suffix array must be a permutation of input offsets");
             ranks[offset] = index;
         }
-        const auto key = [&](int offset) {
-            return std::pair{values[offset], offset + 1 < size ? ranks[offset + 1] : -1};
+        const auto tail_rank = [&](int offset) {
+            return offset + 1 < size ? ranks[offset + 1] : -1;
+        };
+        const auto ordered = [&](int left, int right) {
+            if (values[left] == values[right]) return tail_rank(left) < tail_rank(right);
+            if constexpr (std::same_as<T, char>)
+                return static_cast<unsigned char>(values[left]) < static_cast<unsigned char>(values[right]);
+            else
+                return values[left] < values[right];
         };
         for (int index = 1; index < size; ++index)
-            if (!(key(suffixes[index - 1]) < key(suffixes[index])))
+            if (!ordered(suffixes[index - 1], suffixes[index]))
                 throw std::invalid_argument("lcp_array: suffix array is not sorted for this input");
     }
     return ::atcoder::lcp_array(values, suffixes);
@@ -198,8 +209,8 @@ std::vector<int> lcp_array_ints(const std::vector<T>& values, const std::vector<
 }
 
 template<class A, class B>
-    requires ((std::same_as<A, int> || std::same_as<A, long long>) &&
-              (std::same_as<B, int> || std::same_as<B, long long>))
+    requires (std::numeric_limits<A>::is_integer && std::numeric_limits<B>::is_integer
+              && !std::same_as<A, bool> && !std::same_as<B, bool>)
 inline std::vector<long long> checked_convolution_ll(const std::vector<A>& a, const std::vector<B>& b) {
 #ifdef AC_HAS_ACL
     if (a.empty() || b.empty()) return {};
@@ -209,25 +220,79 @@ inline std::vector<long long> checked_convolution_ll(const std::vector<A>& a, co
 
     using Wide = unsigned __int128;
     using U64 = unsigned long long;
-    const auto magnitudes = [](const auto& values) {
-        Wide sum = 0;  // at most 2^24 terms, each at most 2^63
-        U64 maximum = 0;
+    constexpr U64 limit = std::numeric_limits<long long>::max();
+    const auto is_negative = [](auto value) {
+        if constexpr (std::numeric_limits<decltype(value)>::is_signed) return value < 0;
+        else return false;
+    };
+    const auto magnitude = [&](auto value) {
+        const Wide bits = static_cast<Wide>(value);
+        return is_negative(value) ? Wide{0} - bits : bits;
+    };
+    const auto magnitudes = [&](const auto& values) {
+        constexpr Wide cap = static_cast<Wide>(limit) + 1;
+        Wide sum = 0, maximum = 0;
         for (auto x : values) {
-            const U64 bits = static_cast<U64>(x);
-            const U64 magnitude = x < 0 ? U64{0} - bits : bits;
-            sum += magnitude;
-            maximum = std::max(maximum, magnitude);
+            const Wide absolute = magnitude(x);
+            sum = std::min(cap, sum + std::min(cap, absolute));
+            maximum = std::max(maximum, absolute);
         }
         return std::pair{sum, maximum};
     };
     const auto [sum_a, max_a] = magnitudes(a);
     const auto [sum_b, max_b] = magnitudes(b);
     if (max_a == 0 || max_b == 0) return std::vector<long long>(a.size() + b.size() - 1, 0);
-    constexpr U64 limit = std::numeric_limits<long long>::max();
     // Both sum(A)*max(B) and sum(B)*max(A) bound each coefficient's magnitude.
     // Divide before comparing so the bound itself cannot overflow.
-    if (sum_a > limit / max_b && sum_b > limit / max_a)
-        throw std::overflow_error("convolution_ll: cannot certify i64 coefficients");
+    if (sum_a > limit / max_b && sum_b > limit / max_a) {
+        // Each digit product contributes less than 2^32. At most 2^23
+        // inputs overlap per coefficient and at most eight products share
+        // one digit position, so each digit sum and its carry fit in i64.
+        constexpr int digit_bits = 16, result_digits = 4;
+        constexpr long long base = 1LL << digit_bits;
+        constexpr U64 mask = base - 1;
+        const auto digit_count = [](Wide maximum) {
+            int count = 0;
+            for (; maximum != 0; maximum >>= digit_bits) ++count;
+            return count;
+        };
+        const auto digit_values = [&](const auto& values, int shift) {
+            std::vector<long long> part;
+            part.reserve(values.size());
+            for (auto value : values) {
+                const auto digit = static_cast<long long>((magnitude(value) >> shift) & mask);
+                part.push_back(is_negative(value) ? -digit : digit);
+            }
+            return part;
+        };
+        const auto length = a.size() + b.size() - 1;
+        std::vector<long long> coefficients(length), carry(length);
+        const auto overflow = [] {
+            throw std::overflow_error("convolution_ll: coefficient does not fit in i64");
+        };
+        const int digits_a = digit_count(max_a), digits_b = digit_count(max_b);
+        const int places = std::max(result_digits, digits_a + digits_b - 1);
+        for (int place = 0; place < places; ++place) {
+            for (int i = std::max(0, place - digits_b + 1); i <= std::min(place, digits_a - 1); ++i) {
+                const int a_shift = i * digit_bits, b_shift = (place - i) * digit_bits;
+                const auto part = ::atcoder::convolution_ll(digit_values(a, a_shift), digit_values(b, b_shift));
+                for (std::size_t j = 0; j < length; ++j) carry[j] += part[j];
+            }
+            for (std::size_t j = 0; j < length; ++j) {
+                const U64 digit = static_cast<U64>(carry[j]) & mask;
+                carry[j] = (carry[j] - static_cast<long long>(digit)) / base;
+                if (place < result_digits) {
+                    const U64 low = std::bit_cast<U64>(coefficients[j]) | (digit << (digit_bits * place));
+                    coefficients[j] = std::bit_cast<long long>(low);
+                } else if (digit != (coefficients[j] < 0 ? mask : 0)) {
+                    overflow();
+                }
+            }
+        }
+        for (std::size_t j = 0; j < length; ++j)
+            if (carry[j] != (coefficients[j] < 0 ? -1 : 0)) overflow();
+        return coefficients;
+    }
 
     const auto coefficients = []<class T>(const std::vector<T>& values) -> decltype(auto) {
         if constexpr (std::same_as<T, long long>) return (values);
@@ -240,6 +305,26 @@ inline std::vector<long long> checked_convolution_ll(const std::vector<A>& a, co
 #endif
 }
 
+template<class Integer>
+long long check_convolution_modulus(Integer modulus) {
+    if (modulus <= 0 || modulus > std::numeric_limits<int>::max())
+        throw std::out_of_range("convolution_mod: modulus must be a positive i32");
+    return static_cast<long long>(modulus);
+}
+
+template<unsigned Mod>
+constexpr std::size_t convolution_mod_ntt_limit() {
+#ifdef AC_HAS_ACL
+    if constexpr (Mod >= 2 && Mod <= 2'000'000'000 && atcoder::internal::is_prime<Mod>)
+        return std::size_t{1} << std::countr_zero(Mod - 1);
+#endif
+    return 0;
+}
+
+template<unsigned Mod>
+constexpr std::size_t convolution_mod_sequence_limit =
+    std::max(std::size_t{1} << 24, convolution_mod_ntt_limit<Mod>());
+
 #ifdef AC_HAS_ACL
 inline bool convolution_length_fits(std::size_t left, std::size_t right, std::size_t limit) {
     return left <= limit && right <= limit + 1 - left;
@@ -248,8 +333,7 @@ inline bool convolution_length_fits(std::size_t left, std::size_t right, std::si
 template<class A, class B>
 std::vector<long long> convolution_mod_crt(const std::vector<A>& left, const std::vector<B>& right,
                                            long long modulus) {
-    if (modulus <= 0 || modulus > std::numeric_limits<int>::max())
-        throw std::out_of_range("convolution_mod: modulus must be a positive i32");
+    check_convolution_modulus(modulus);
     if (left.empty() || right.empty()) return {};
     constexpr std::size_t limit = std::size_t{1} << 24;
     if (!convolution_length_fits(left.size(), right.size(), limit))
@@ -309,8 +393,7 @@ template<unsigned Mod, class A, class B>
 std::vector<long long> checked_convolution_mod(const std::vector<A>& left, const std::vector<B>& right) {
 #ifdef AC_HAS_ACL
     if (left.empty() || right.empty()) return {};
-    if constexpr (Mod <= 2'000'000'000 && atcoder::internal::is_prime<Mod>) {
-        constexpr auto limit = std::size_t{1} << std::countr_zero(Mod - 1);
+    if constexpr (constexpr auto limit = convolution_mod_ntt_limit<Mod>(); limit != 0) {
         if (convolution_length_fits(left.size(), right.size(), limit)) {
             const auto as_i64 = []<class T>(const std::vector<T>& values) -> decltype(auto) {
                 if constexpr (std::same_as<T, long long>) return (values);
@@ -333,8 +416,7 @@ std::vector<Mint> checked_convolution_mod_mint(const std::vector<Mint>& left,
     if (left.empty() || right.empty()) return {};
     if constexpr (atcoder::internal::is_static_modint<Mint>::value) {
         constexpr unsigned modulus = Mint::mod();
-        if constexpr (modulus <= 2'000'000'000 && atcoder::internal::is_prime<modulus>) {
-            constexpr auto limit = std::size_t{1} << std::countr_zero(modulus - 1);
+        if constexpr (constexpr auto limit = convolution_mod_ntt_limit<modulus>(); limit != 0) {
             if (convolution_length_fits(left.size(), right.size(), limit))
                 return ::atcoder::convolution(left, right);
         }
@@ -366,13 +448,12 @@ std::vector<Mint> checked_convolution998_mint(const std::vector<Mint>& left,
 }
 
 template<class R, class M>
-inline std::pair<long long, long long> checked_crt(const std::vector<R>& residues,
-                                                   const std::vector<M>& moduli) {
+std::size_t checked_crt_size(const R& residues, const M& moduli);
+
+template<class R, class M>
+inline std::pair<long long, long long> checked_crt(const R& residues, const M& moduli) {
 #ifdef AC_HAS_ACL
-    if (residues.size() != moduli.size())
-        throw std::invalid_argument("crt: arrays must have the same length");
-    if (residues.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        throw std::length_error("crt: arrays are too long");
+    const auto size = checked_crt_size(residues, moduli);
     long long period = 1;
     for (long long modulus : moduli) {
         if (modulus <= 0) throw std::invalid_argument("crt: moduli must be positive");
@@ -381,9 +462,15 @@ inline std::pair<long long, long long> checked_crt(const std::vector<R>& residue
             throw std::overflow_error("crt: least common multiple does not fit in i64");
         period *= factor;
     }
-    const auto as_i64 = []<class T>(const std::vector<T>& values) -> decltype(auto) {
-        if constexpr (std::same_as<T, long long>) return (values);
-        else return std::vector<long long>(values.begin(), values.end());
+    const auto as_i64 = [size](const auto& values) -> decltype(auto) {
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(values)>, std::vector<long long>>) {
+            return (values);
+        } else {
+            std::vector<long long> converted;
+            converted.reserve(size);
+            for (const auto value : values) converted.push_back(value);
+            return converted;
+        }
     };
     return ::atcoder::crt(as_i64(residues), as_i64(moduli));
 #else
@@ -465,11 +552,94 @@ public:
 };
 #endif
 
+template<bool Difference, class T>
+T checked_prefix_value(const T& lhs, const T& rhs) {
+    if constexpr (::ac_detail::prefix_sum::tuple_like_v<T>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return T{checked_prefix_value<Difference>(std::get<I>(lhs), std::get<I>(rhs))...};
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (std::integral<T> || std::same_as<T, i128> || std::same_as<T, u128>) {
+        T result;
+        const bool overflow = Difference ? __builtin_sub_overflow(lhs, rhs, &result)
+                                         : __builtin_add_overflow(lhs, rhs, &result);
+        if (overflow) throw std::overflow_error(Difference ? "range_sum: result does not fit the element type"
+                                                          : "prefix_sum: result does not fit the element type");
+        return result;
+    } else if constexpr (Difference) {
+        return lhs - rhs;
+    } else {
+        return lhs + rhs;
+    }
+}
+
 template<class T>
-T checked_prefix3d_value(i128 value) {
-    if (value < std::numeric_limits<T>::min() || value > std::numeric_limits<T>::max())
-        throw std::overflow_error("prefix3d: result does not fit the element type");
-    return static_cast<T>(value);
+T checked_prefix_tuple_difference(const T& hi, const T& lo) {
+    return checked_prefix_value<true>(hi, lo);
+}
+
+template<class T>
+constexpr bool wide_prefix_integer = std::same_as<T, i128> || std::same_as<T, u128>;
+
+template<class T>
+using PrefixTotal = std::conditional_t<wide_prefix_integer<T>, ::ac_detail::algorithm::ExactInt128Sum<T>, i128>;
+
+template<class T>
+T prefix_result(const PrefixTotal<T>& value, const char* error) {
+    if constexpr (wide_prefix_integer<T>) {
+        return value.value(error);
+    } else {
+        if (value < std::numeric_limits<T>::min() || value > std::numeric_limits<T>::max())
+            throw std::overflow_error(error);
+        return static_cast<T>(value);
+    }
+}
+
+template<class T>
+std::vector<std::vector<T>> checked_prefix_sum2d(const std::vector<std::vector<T>>& grid) {
+    const auto height = grid.size(), width = grid.empty() ? std::size_t{0} : grid.front().size();
+    for (const auto& row : grid)
+        if (row.size() != width) throw std::invalid_argument("prefix_sum2d: rows must have equal length");
+    if constexpr (!::ac_detail::nested_sum::kuma_integer<T>) {
+        return ::prefix_sum2d(grid);
+    } else {
+        std::vector<std::vector<T>> result(height + 1, std::vector<T>(width + 1));
+        for (std::size_t r = 0; r < height; ++r) {
+            PrefixTotal<T> row{};
+            for (std::size_t c = 0; c < width; ++c) {
+                row += grid[r][c];
+                auto total = PrefixTotal<T>(result[r][c + 1]);
+                total += row;
+                result[r + 1][c + 1] = prefix_result<T>(total, "prefix_sum2d: result does not fit the element type");
+            }
+        }
+        return result;
+    }
+}
+
+template<class I>
+ll checked_prefix_endpoint(I value, bool advance = false) {
+    constexpr auto message = "range_sum: endpoint does not fit in long long";
+    if (value > std::numeric_limits<ll>::max() - advance)
+        throw std::overflow_error(message);
+    if constexpr (std::numeric_limits<I>::is_signed) {
+        if (static_cast<i128>(value) < static_cast<i128>(std::numeric_limits<ll>::min()) - advance)
+            throw std::overflow_error(message);
+    }
+    return static_cast<ll>(static_cast<i128>(value) + advance);
+}
+
+template<class T>
+T prefix_rectangle(const std::vector<std::vector<T>>& table, ll r1, ll c1, ll r2, ll c2) {
+    if constexpr (!::ac_detail::nested_sum::kuma_integer<T>) {
+        return ::range_sum(table, r1, c1, r2, c2);
+    } else {
+        if (r1 == r2 || c1 == c2) return T{};
+        auto sum = PrefixTotal<T>(table[r2][c2]);
+        sum -= table[r1][c2];
+        sum -= table[r2][c1];
+        sum += table[r1][c1];
+        return prefix_result<T>(sum, "range_sum: result does not fit the element type");
+    }
 }
 
 template<class T>
@@ -477,7 +647,7 @@ std::vector<std::vector<std::vector<T>>> checked_prefix_sum3d(
         const std::vector<std::vector<std::vector<T>>>& volume) {
     if (!ac_detail::grid::rectangular3d(volume))
         throw std::invalid_argument("prefix_sum3d: planes and rows must have equal dimensions");
-    if constexpr (std::floating_point<T>) {
+    if constexpr (!::ac_detail::nested_sum::kuma_integer<T>) {
         return ::prefix_sum3d(volume);
     } else {
         const auto depth = volume.size();
@@ -485,16 +655,18 @@ std::vector<std::vector<std::vector<T>>> checked_prefix_sum3d(
         const auto width = height == 0 ? 0 : volume.front().front().size();
         std::vector<std::vector<std::vector<T>>> result(
             depth + 1, std::vector<std::vector<T>>(height + 1, std::vector<T>(width + 1)));
-        std::vector<std::vector<i128>> depth_totals(height, std::vector<i128>(width));
+        using Total = PrefixTotal<T>;
+        std::vector<std::vector<Total>> depth_totals(height, std::vector<Total>(width));
         for (std::size_t plane = 0; plane < depth; ++plane) {
-            std::vector<i128> row_totals(width);
+            std::vector<Total> row_totals(width);
             for (std::size_t row = 0; row < height; ++row) {
-                i128 total = 0;
+                Total total{};
                 for (std::size_t column = 0; column < width; ++column) {
                     depth_totals[row][column] += volume[plane][row][column];
                     row_totals[column] += depth_totals[row][column];
                     total += row_totals[column];
-                    result[plane + 1][row + 1][column + 1] = checked_prefix3d_value<T>(total);
+                    result[plane + 1][row + 1][column + 1] =
+                        prefix_result<T>(total, "prefix3d: result does not fit the element type");
                 }
             }
         }
@@ -525,34 +697,56 @@ T checked_range_sum3d(const std::vector<std::vector<std::vector<T>>>& prefix,
             || static_cast<unsigned long long>(bottom) >= prefix.front().size()
             || static_cast<unsigned long long>(right) >= prefix.front().front().size())
         throw std::out_of_range("range_sum: invalid cuboid bounds");
-    if (front == back || top == bottom || left == right) return T{};
-    if constexpr (std::floating_point<T>) {
+    if (front == back || top == bottom || left == right) {
+        if constexpr (requires(const T& value) { value.val(); }) {
+            (void)prefix[front][top][left].val();
+            (void)prefix[back][bottom][right].val();
+        }
+        return T{};
+    }
+    if constexpr (!::ac_detail::nested_sum::kuma_integer<T>) {
         return ::range_sum(prefix, front, top, left, back, bottom, right);
     } else {
-        const auto at = [&](ll plane, ll row, ll column) -> i128 { return prefix[plane][row][column]; };
-        const i128 sum = at(back, bottom, right) - at(front, bottom, right)
-                       - at(back, top, right) - at(back, bottom, left)
-                       + at(front, top, right) + at(front, bottom, left)
-                       + at(back, top, left) - at(front, top, left);
-        return checked_prefix3d_value<T>(sum);
+        const auto at = [&](ll plane, ll row, ll column) { return prefix[plane][row][column]; };
+        auto sum = PrefixTotal<T>(at(back, bottom, right));
+        sum -= at(front, bottom, right);
+        sum -= at(back, top, right);
+        sum -= at(back, bottom, left);
+        sum += at(front, top, right);
+        sum += at(front, bottom, left);
+        sum += at(back, top, left);
+        sum -= at(front, top, left);
+        return prefix_result<T>(sum, "range_sum: result does not fit the element type");
     }
 }
 
+template<class T> struct is_checked_dynamic_modint : std::false_type {};
+#ifdef AC_HAS_ACL
+template<int Id> class DynamicModint;
+template<int Id> struct is_checked_dynamic_modint<DynamicModint<Id>> : std::true_type {};
+#endif
+
 template<class T>
 class Prefix2D {
-    static_assert(std::is_same_v<T, int> || std::is_same_v<T, long long> || std::is_same_v<T, double>,
-                  "Prefix2D supports int, long long or double");
+    static_assert((::ac_detail::nested_sum::kuma_integer<T> && !std::same_as<T, bool>)
+                  || std::same_as<T, double> || std::same_as<T, long double>
+                  || ac_detail::io::is_modint_v<T> || is_checked_dynamic_modint<T>::value,
+                  "Prefix2D requires a supported numeric or modint type");
     std::vector<std::vector<T>> table_{{T{}}};
+
+    void check_generation() const {
+        if constexpr (is_checked_dynamic_modint<T>::value) {
+            if (!table_.empty() && !table_.front().empty())
+                (void)table_.front().front().val();
+        }
+    }
+
 public:
     Prefix2D() = default;
-    explicit Prefix2D(const std::vector<std::vector<T>>& grid) {
-        const auto width = grid.empty() ? 0 : grid.front().size();
-        for (const auto& row : grid)
-            if (row.size() != width) throw std::invalid_argument("prefix2d: rows must have equal length");
-        table_ = ::prefix_sum2d(grid);
-    }
+    explicit Prefix2D(const std::vector<std::vector<T>>& grid) : table_(checked_prefix_sum2d(grid)) {}
     // Report the input shape, not the padded prefix table.
     friend std::ostream& operator<<(std::ostream& output, const Prefix2D& prefix) {
+        prefix.check_generation();
         const auto& table = prefix.table_;
         const auto rows = table.empty() ? 0 : table.size() - 1;
         const auto cols = table.empty() || table.front().empty() ? 0 : table.front().size() - 1;
@@ -563,8 +757,9 @@ public:
             static_cast<unsigned long long>(r2) >= table_.size() ||
             static_cast<unsigned long long>(c2) >= table_.front().size())
             throw std::out_of_range("prefix2d: invalid rectangle bounds");
+        check_generation();
         if (r1 == r2 || c1 == c2) return T{};
-        return table_[r2][c2] - table_[r1][c2] - table_[r2][c1] + table_[r1][c1];
+        return prefix_rectangle(table_, r1, c1, r2, c2);
     }
 };
 template<class T>
@@ -676,359 +871,6 @@ static_assert(std::numeric_limits<long long>::digits == 63, "Kuma needs 64-bit l
     throw std::runtime_error(message);
 }
 
-// A counted AVL tree supplies portable order statistics where PBDS is absent.
-#ifndef KUMA_HAS_PBDS
-template<class Key, class T> class SortedListFallbackTree {
-    using Entry = std::pair<const Key, T>;
-    struct Node {
-        Entry item;
-        Node* parent;
-        std::unique_ptr<Node> left, right;
-        std::size_t size = 1;
-        int height = 1;
-        Node(const Key& key, const T& value, Node* p) : item(key, value), parent(p) {}
-    };
-    using Link = std::unique_ptr<Node>;
-    Link root_;
-
-    static std::size_t size(const Link& node) { return node ? node->size : 0; }
-    static int height(const Link& node) { return node ? node->height : 0; }
-    static void set_parent(const Link& node, Node* parent) {
-        if (node) node->parent = parent;
-    }
-    static void refresh(Node& node) {
-        node.size = 1 + size(node.left) + size(node.right);
-        node.height = 1 + std::max(height(node.left), height(node.right));
-    }
-    static void rotate_left(Link& link) {
-        auto top = std::move(link->right);
-        top->parent = link->parent;
-        link->right = std::move(top->left);
-        set_parent(link->right, link.get());
-        link->parent = top.get();
-        refresh(*link);
-        top->left = std::move(link);
-        refresh(*top);
-        link = std::move(top);
-    }
-    static void rotate_right(Link& link) {
-        auto top = std::move(link->left);
-        top->parent = link->parent;
-        link->left = std::move(top->right);
-        set_parent(link->left, link.get());
-        link->parent = top.get();
-        refresh(*link);
-        top->right = std::move(link);
-        refresh(*top);
-        link = std::move(top);
-    }
-    static void balance(Link& link) {
-        if (!link) return;
-        refresh(*link);
-        if (height(link->left) - height(link->right) > 1) {
-            if (height(link->left->left) < height(link->left->right)) rotate_left(link->left);
-            rotate_right(link);
-        } else if (height(link->right) - height(link->left) > 1) {
-            if (height(link->right->right) < height(link->right->left)) rotate_right(link->right);
-            rotate_left(link);
-        }
-    }
-    static void insert_at(Link& link, Node* parent, const std::pair<Key, T>& item) {
-        if (!link) {
-            link = std::make_unique<Node>(item.first, item.second, parent);
-            return;
-        }
-        auto less = std::less<Key>{};
-        if (less(item.first, link->item.first)) insert_at(link->left, link.get(), item);
-        else if (less(link->item.first, item.first)) insert_at(link->right, link.get(), item);
-        else return;
-        balance(link);
-    }
-    static Link extract_min(Link& link) {
-        if (link->left) {
-            auto min = extract_min(link->left);
-            balance(link);
-            return min;
-        }
-        auto min = std::move(link);
-        link = std::move(min->right);
-        set_parent(link, min->parent);
-        return min;
-    }
-    static void erase_at(Link& link) {
-        auto old = std::move(link);
-        if (!old->left) link = std::move(old->right);
-        else if (!old->right) link = std::move(old->left);
-        else {
-            // Move the successor node itself, never the stored key/value.
-            link = extract_min(old->right);
-            link->left = std::move(old->left);
-            link->right = std::move(old->right);
-            set_parent(link->left, link.get());
-            set_parent(link->right, link.get());
-        }
-        set_parent(link, old->parent);
-        balance(link);
-    }
-    Link& link_of(Node* node) {
-        auto parent = node->parent;
-        if (!parent) return root_;
-        return parent->left.get() == node ? parent->left : parent->right;
-    }
-    static Link clone(const Link& from, Node* parent) {
-        if (!from) return {};
-        auto node = std::make_unique<Node>(from->item.first, from->item.second, parent);
-        node->left = clone(from->left, node.get());
-        node->right = clone(from->right, node.get());
-        refresh(*node);
-        return node;
-    }
-    static Node* first(Node* node) {
-        while (node && node->left) node = node->left.get();
-        return node;
-    }
-public:
-    class const_iterator {
-        Node* node_ = nullptr;
-        friend class SortedListFallbackTree;
-        explicit const_iterator(Node* node) : node_(node) {}
-    public:
-        using iterator_category = std::forward_iterator_tag;
-        using value_type = Entry;
-        using difference_type = std::ptrdiff_t;
-        using pointer = const Entry*;
-        using reference = const Entry&;
-        const_iterator() = default;
-        bool operator==(const const_iterator&) const = default;
-        reference operator*() const { return node_->item; }
-        pointer operator->() const { return &node_->item; }
-        const_iterator& operator++() {
-            if (node_->right) {
-                node_ = first(node_->right.get());
-            } else {
-                auto node = node_;
-                auto parent = node->parent;
-                while (parent && parent->right.get() == node) {
-                    node = parent;
-                    parent = node->parent;
-                }
-                node_ = parent;
-            }
-            return *this;
-        }
-        const_iterator operator++(int) { auto old = *this; ++*this; return old; }
-    };
-
-    SortedListFallbackTree() = default;
-    SortedListFallbackTree(const SortedListFallbackTree& other) : root_(clone(other.root_, nullptr)) {}
-    SortedListFallbackTree& operator=(const SortedListFallbackTree& other) {
-        if (this != &other) root_ = clone(other.root_, nullptr);
-        return *this;
-    }
-    SortedListFallbackTree(SortedListFallbackTree&&) noexcept = default;
-    SortedListFallbackTree& operator=(SortedListFallbackTree&&) noexcept = default;
-
-    std::size_t size() const { return size(root_); }
-    bool empty() const { return !root_; }
-    const_iterator begin() const { return const_iterator(first(root_.get())); }
-    const_iterator end() const { return const_iterator(nullptr); }
-    const_iterator lower_bound(const Key& key) const {
-        auto node = root_.get();
-        Node* best = nullptr;
-        auto less = std::less<Key>{};
-        while (node) {
-            if (less(node->item.first, key)) node = node->right.get();
-            else { best = node; node = node->left.get(); }
-        }
-        return const_iterator(best);
-    }
-    void insert(const std::pair<Key, T>& item) { insert_at(root_, nullptr, item); }
-    void erase(const_iterator it) {
-        auto parent = it.node_->parent;
-        erase_at(link_of(it.node_));
-        while (parent) {
-            auto upper = parent->parent;
-            balance(link_of(parent));
-            parent = upper;
-        }
-    }
-    std::size_t order_of_key(const Key& key) const {
-        std::size_t rank = 0;
-        auto node = root_.get();
-        auto less = std::less<Key>{};
-        while (node) {
-            if (less(node->item.first, key)) {
-                rank += 1 + size(node->left);
-                node = node->right.get();
-            } else node = node->left.get();
-        }
-        return rank;
-    }
-    const_iterator find_by_order(std::size_t i) const {
-        auto node = root_.get();
-        while (node) {
-            const auto partial = size(node->left);
-            if (i == partial) return const_iterator(node);
-            if (i < partial) node = node->left.get();
-            else { i -= partial + 1; node = node->right.get(); }
-        }
-        return end();
-    }
-};
-#endif
-
-template<class T, class = void> struct KumaOrderedValue : std::bool_constant<std::is_arithmetic_v<T> || std::is_same_v<T, std::string>> {};
-template<class... T> struct KumaOrderedValue<std::tuple<T...>, void> : std::bool_constant<((!std::is_reference_v<T> && KumaOrderedValue<std::remove_cv_t<T>>::value) && ...)> {};
-template<class A, class B> struct KumaOrderedValue<std::pair<A, B>, void> : std::bool_constant<!std::is_reference_v<A> && !std::is_reference_v<B> && KumaOrderedValue<std::remove_cv_t<A>>::value && KumaOrderedValue<std::remove_cv_t<B>>::value> {};
-template<class T> struct KumaOrderedValue<T, std::void_t<typename T::kuma_gen_owned_record,
-    typename T::kuma_gen_value_types, decltype(std::declval<const T&>().kuma_gen_value_fields())>> :
-    KumaOrderedValue<typename T::kuma_gen_value_types> {};
-// Capture only recursively checked owning values; the resulting copy has no borrowed fields.
-template<class T> auto sorted_key_capture(const T& value) {
-    using U = std::remove_cvref_t<T>;
-    static_assert(KumaOrderedValue<U>::value,
-                  "SortedList key captures must be supported owning ordered values");
-    return U(value);
-}
-
-template<class T> struct KumaTupleValue : std::false_type {};
-template<class... T> struct KumaTupleValue<std::tuple<T...>> : std::true_type {};
-template<class A, class B> struct KumaTupleValue<std::pair<A, B>> : std::true_type {};
-
-// Validate nested floating-point values before they participate in an ordering.
-template<class V> V checked_ordered_value(V value) {
-    ::ac_detail::validate_ordered_finite(value);
-    return value;
-}
-
-template<class T>
-void write_sorted_list_item(std::ostream& output, const T& value);
-
-// Ordered multiset with indexed access; elements and copies are owned.
-template<class T = long long, class K = T>
-class SortedList {
-    static_assert(KumaOrderedValue<T>::value, "SortedList value type is not supported");
-    static_assert(KumaOrderedValue<K>::value, "SortedList key type is not supported");
-    using Key = std::pair<K, unsigned long long>;
-#ifdef KUMA_HAS_PBDS
-    using Tree = __gnu_pbds::tree<Key, T, std::less<Key>,
-        __gnu_pbds::rb_tree_tag, __gnu_pbds::tree_order_statistics_node_update>;
-#else
-    using Tree = SortedListFallbackTree<Key, T>;
-#endif
-    Tree values_;
-    std::function<K(const T&)> key_;
-    unsigned long long next_ = 0;
-    template<class U> static T convert(U value) {
-        if constexpr (std::is_same_v<T, bool>) {
-            static_assert(std::is_same_v<U, bool>, "SortedList requires bool values");
-            return value;
-        } else if constexpr (std::is_integral_v<T>) {
-            static_assert(std::is_integral_v<U> && !std::is_same_v<U, bool>, "SortedList requires integer values");
-            if constexpr (std::is_same_v<T, U>) return value;
-            else {
-                if (!std::in_range<T>(value)) error("SortedList integer out of range");
-                return static_cast<T>(value);
-            }
-        } else if constexpr (std::is_floating_point_v<T>) {
-            static_assert(std::is_arithmetic_v<U> && !std::is_same_v<U, bool>, "SortedList requires numeric values");
-            return checked_ordered_value(static_cast<T>(value));
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            static_assert(std::is_convertible_v<U, std::string>, "SortedList requires string values");
-            return std::string(value);
-        } else {
-            static_assert(std::is_same_v<T, U>, "SortedList tuple types must match");
-            return checked_ordered_value(value);
-        }
-    }
-    template<class U> static long long integer(U value) {
-        static_assert(std::is_integral_v<U> && !std::is_same_v<U, bool>, "SortedList index must be integer");
-        if (!std::in_range<long long>(value)) error("SortedList integer out of range");
-        return static_cast<long long>(value);
-    }
-    std::size_t index(long long i) const {
-        if (i < 0) i += static_cast<long long>(values_.size());
-        if (i < 0 || static_cast<unsigned long long>(i) >= values_.size()) error("SortedList index out of range");
-        return static_cast<std::size_t>(i);
-    }
-    bool erase_first(const T& x) {
-        K key = checked_ordered_value(key_(x));
-        auto it = values_.lower_bound({key, 0});
-        for (; it != values_.end() && !(key < it->first.first) && !(it->first.first < key); ++it) {
-            if (it->second == x) { values_.erase(it); return true; }
-        }
-        return false;
-    }
-public:
-    SortedList() requires std::is_same_v<T, K> : key_([](const T& value) { return value; }) {}
-    template<class U> explicit SortedList(const std::vector<U>& input) requires std::is_same_v<T, K> : SortedList() { for (std::size_t i = 0; i < input.size(); ++i) add(static_cast<U>(input[i])); }
-    template<class U, class F> SortedList(const std::vector<U>& input, F key) : key_(std::move(key)) { for (std::size_t i = 0; i < input.size(); ++i) add(static_cast<U>(input[i])); }
-    std::size_t size() const { return values_.size(); }
-    bool empty() const { return values_.empty(); }
-    std::vector<T> snapshot() const {
-        std::vector<T> result;
-        result.reserve(values_.size());
-        for (const auto& item : values_) result.push_back(item.second);
-        return result;
-    }
-    // Preview stored values in index order without calling the key or copying values.
-    friend std::ostream& operator<<(std::ostream& output, const SortedList& list) {
-        const auto shown = std::min<std::size_t>(list.size(), 100);
-        auto it = list.values_.begin();
-        output.put('[');
-        for (std::size_t i = 0; i < shown; ++i, ++it) {
-            if (i > 0) output << ", ";
-            write_sorted_list_item(output, it->second);
-        }
-        if (shown < list.size()) output << ", ...";
-        return output << ']';
-    }
-    template<class U> void add(U value) {
-        T x = convert(value);
-        if (next_ == std::numeric_limits<unsigned long long>::max()) error("SortedList insertion counter exhausted");
-        K key = checked_ordered_value(key_(x));
-        values_.insert({{std::move(key), next_++}, x});
-    }
-    template<class U> long long bisect_left(U x) const { return static_cast<long long>(values_.order_of_key({checked_ordered_value(key_(convert(x))), 0})); }
-    template<class U> long long bisect_right(U x) const { return static_cast<long long>(values_.order_of_key({checked_ordered_value(key_(convert(x))), std::numeric_limits<unsigned long long>::max()})); }
-    template<class U> T operator[](U i) const { return values_.find_by_order(index(integer(i)))->second; }
-    template<class U> bool discard(U value) { return erase_first(convert(value)); }
-    template<class U> void remove(U value) {
-        if (!erase_first(convert(value))) error("SortedList value not found");
-    }
-    template<std::integral U> requires (!std::same_as<U, bool>)
-    std::optional<T> try_kth(U i) const {
-        if constexpr (std::is_signed_v<U>) {
-            if (i < 0) return std::nullopt;
-        }
-        if constexpr (std::numeric_limits<U>::digits > std::numeric_limits<std::size_t>::digits) {
-            if (i > static_cast<U>(std::numeric_limits<std::size_t>::max())) return std::nullopt;
-        }
-        const auto k = static_cast<std::size_t>(i);
-        if (k >= values_.size()) return std::nullopt;
-        return values_.find_by_order(k)->second;
-    }
-    T pop() { return pop(-1); }
-    template<class U> T pop(U i) {
-        auto it = values_.find_by_order(index(integer(i)));
-        T value = it->second;
-        values_.erase(it);
-        return value;
-    }
-};
-template<class T> SortedList(const std::vector<T>&) -> SortedList<T>;
-template<class T, class F> SortedList(const std::vector<T>&, F) -> SortedList<T, std::remove_cvref_t<std::invoke_result_t<F, const T&>>>;
-
-template<class T, class R, class P>
-auto sorted_named_key(const std::vector<T>& values, R (*function)(P)) {
-    constexpr bool matching = std::is_same_v<T, std::remove_cvref_t<P>>;
-    constexpr bool valid_result = KumaOrderedValue<R>::value;
-    static_assert(matching, "Kuma named key parameter must match the SortedList element type");
-    static_assert(valid_result, "Kuma named key return type must be a supported owning ordered value");
-    if constexpr (matching && valid_result) return SortedList<T, R>(values, function);
-    else return SortedList<T>{};
-}
-
 // Mixed Kuma for-loops snapshot SortedList; other ranges retain C++ semantics.
 template<class T, class K> std::vector<T> mixed_iteration_range(const SortedList<T,K>& values) { return values.snapshot(); }
 template<class T, class K> std::vector<T> mixed_iteration_range(SortedList<T,K>& values) { return values.snapshot(); }
@@ -1073,7 +915,7 @@ inline int dimension(long long n) {
     return static_cast<int>(n);
 }
 
-// Mixed shaped input validates the original type and width before narrowing.
+// Shaped input validates the original type and width before narrowing.
 template<class I>
 int checked_input_dimension(const I& n) {
     if constexpr ((!std::integral<I> && !std::same_as<I, __int128>
@@ -1089,6 +931,11 @@ int checked_input_dimension(const I& n) {
         }
         return static_cast<int>(n);
     }
+}
+
+template<class I>
+int checked_input_padding(I base) {
+    return base <= 0 ? 0 : checked_input_dimension(base);
 }
 
 template<class H, class W>
@@ -1118,12 +965,13 @@ T numeric_cast(U value) {
             }
         }
     } else if constexpr (std::is_integral_v<T>) {
-        if (!std::in_range<T>(value)) error("numeric conversion is outside the integer range");
+        return checked_integral_cast<T>(value);
     }
     return static_cast<T>(value);
 }
 
-template<std::integral I>
+template<class I>
+requires (std::integral<I> || std::same_as<I, i128> || std::same_as<I, u128>)
 int checked_radix(I base) {
     if (base != 0 && (base < 2 || base > 36))
         throw std::invalid_argument("stoi/stoll: base must be 0 or 2..36");
@@ -1147,52 +995,18 @@ inline std::string string_strip(std::string_view value, StringStripSide side) {
     return std::string(value);
 }
 
-inline std::string (replace_all)(std::string_view source, std::string_view needle,
-                               std::string_view replacement) {
-    if (needle.empty()) throw std::invalid_argument("replace_all: empty needle");
-    std::string result;
-    result.reserve(source.size());
-    std::size_t cursor = 0;
-    for (auto hit = source.find(needle); hit != std::string_view::npos;
-         hit = source.find(needle, cursor)) {
-        result.append(source.substr(cursor, hit - cursor));
-        result.append(replacement);
-        cursor = hit + needle.size();
-    }
-    result.append(source.substr(cursor));
-    return result;
-}
-
-inline long long (count_substr)(std::string_view source, std::string_view needle) {
-    if (needle.empty()) throw std::invalid_argument("count_substr: empty needle");
-    std::size_t count = 0;
-    for (auto hit = source.find(needle); hit != std::string_view::npos;
-         hit = source.find(needle, hit + needle.size())) ++count;
-    if (!std::in_range<long long>(count))
-        throw std::length_error("count_substr: result exceeds i64");
-    return static_cast<long long>(count);
-}
-
-inline std::tuple<std::string, std::string, std::string>
-(partition_text)(std::string_view source, std::string_view separator) {
-    if (separator.empty()) throw std::invalid_argument("partition_text: empty separator");
-    const auto hit = source.find(separator);
-    if (hit == std::string_view::npos) return {std::string(source), {}, {}};
-    return {std::string(source.substr(0, hit)), std::string(separator),
-            std::string(source.substr(hit + separator.size()))};
-}
-
 enum class StringPadSide { Start, End, ZFill };
 
-template<std::integral I, class Fill>
-requires (std::same_as<Fill, char> && !std::same_as<I, bool> && !std::same_as<I, char> &&
+template<class I, class Fill>
+requires ((std::integral<I> || std::same_as<I, i128> || std::same_as<I, u128>) &&
+          std::same_as<Fill, char> && !std::same_as<I, bool> && !std::same_as<I, char> &&
           !std::same_as<I, wchar_t> && !std::same_as<I, char8_t> &&
           !std::same_as<I, char16_t> && !std::same_as<I, char32_t>)
 std::string string_pad(std::string value, I width, Fill fill, StringPadSide side) {
-    if constexpr (std::is_signed_v<I>) {
+    if constexpr (std::numeric_limits<I>::is_signed) {
         if (width < 0) return value;
     }
-    if (!std::in_range<std::size_t>(width))
+    if (static_cast<u128>(width) > std::numeric_limits<std::size_t>::max())
         throw std::length_error("string pad width overflows size_t");
     const std::size_t target = static_cast<std::size_t>(width);
     const std::size_t current = value.size();
@@ -1215,18 +1029,19 @@ std::string string_pad(std::string value, I width, Fill fill, StringPadSide side
     return value;
 }
 
-template<std::integral I>
-requires (!std::same_as<I, bool> && !std::same_as<I, char> && !std::same_as<I, signed char> &&
+template<class I>
+requires ((std::integral<I> || std::same_as<I, i128> || std::same_as<I, u128>) &&
+          !std::same_as<I, bool> && !std::same_as<I, char> && !std::same_as<I, signed char> &&
           !std::same_as<I, unsigned char> && !std::same_as<I, wchar_t> && !std::same_as<I, char8_t> &&
           !std::same_as<I, char16_t> && !std::same_as<I, char32_t>)
 std::string string_repeat(const std::string& value, I count) {
-    if constexpr (std::is_signed_v<I>) {
+    if constexpr (std::numeric_limits<I>::is_signed) {
         if (count <= 0) return {};
     } else if (count == 0) {
         return {};
     }
     if (value.empty()) return {};
-    if (!std::in_range<std::size_t>(count))
+    if (static_cast<u128>(count) > std::numeric_limits<std::size_t>::max())
         throw std::length_error("string repeat count overflows size_t");
     const std::size_t times = static_cast<std::size_t>(count);
     const std::size_t piece = value.size();
@@ -1355,11 +1170,12 @@ auto vector_concat(const std::vector<T>& left, const std::vector<T>& right) {
     return out;
 }
 
-template<class T, std::integral I>
+template<class T, class I>
+requires ((std::integral<I> || std::same_as<I, i128> || std::same_as<I, u128>) && !std::same_as<I, bool>)
 auto vector_repeat(const std::vector<T>& values, I count) {
     std::vector<T> out;
     if (count <= 0 || values.empty()) return out;
-    if (!std::in_range<std::size_t>(count) || static_cast<std::size_t>(count) > out.max_size() / values.size())
+    if (static_cast<u128>(count) > out.max_size() / values.size())
         throw std::length_error("vector repeat exceeds max_size");
     const auto times = static_cast<std::size_t>(count);
     out.reserve(values.size() * times);
@@ -1404,67 +1220,123 @@ std::pair<int, int> find_subgrid(const std::vector<Row>& grid, const std::vector
     return {-1, -1};
 }
 
-// Numeric key projections keep a single owned key; never sort or copy the range.
+
 template<class T>
+concept WideSumByElement = std::same_as<T, unsigned int>
+    || std::same_as<T, unsigned long long> || std::same_as<T, __int128>
+    || std::same_as<T, unsigned __int128> || std::same_as<T, long double>;
+
+template<WideSumByElement T, class F>
+auto wide_vector_sum_by(const std::vector<T>& values, F&& project) {
+    using Result = std::remove_cvref_t<std::invoke_result_t<F&, const T&>>;
+    constexpr bool integer = std::same_as<Result, int> || std::same_as<Result, long long>
+        || std::same_as<Result, unsigned int> || std::same_as<Result, unsigned long long>
+        || std::same_as<Result, __int128> || std::same_as<Result, unsigned __int128>;
+    static_assert(integer || std::same_as<Result, double> || std::same_as<Result, long double>,
+                  "sum_by requires a numeric projection");
+    Result total{};
+    for (const T& value : values) {
+        const Result next = std::invoke(project, value);
+        if constexpr (integer) {
+            Result sum;
+            if (__builtin_add_overflow(total, next, &sum))
+                throw std::overflow_error("sum_by: result does not fit the element type");
+            total = sum;
+        } else {
+            total += next;
+        }
+    }
+    return total;
+}
+
+// Numeric key projections keep a single owned key; never sort or copy the range.
+template<class T, bool Wide = false>
 concept ExtremaNumber = std::same_as<std::remove_cvref_t<T>, int>
     || std::same_as<std::remove_cvref_t<T>, long long>
-    || std::same_as<std::remove_cvref_t<T>, double>;
+    || std::same_as<std::remove_cvref_t<T>, double>
+    || (Wide && (std::same_as<std::remove_cvref_t<T>, unsigned int>
+                 || std::same_as<std::remove_cvref_t<T>, unsigned long long>
+                 || std::same_as<std::remove_cvref_t<T>, ::i128>
+                 || std::same_as<std::remove_cvref_t<T>, ::u128>
+                 || std::same_as<std::remove_cvref_t<T>, long double>));
 
-template<class T>
+template<class T, bool Wide = false>
 concept ExtremaScalar = std::same_as<T, std::remove_cvref_t<T>>
-    && (ExtremaNumber<T> || std::same_as<T, bool>
+    && (ExtremaNumber<T, Wide> || std::same_as<T, bool>
         || std::same_as<T, char> || std::same_as<T, std::string>);
 
-// Implicit assignment for a result that is not a compile-time constant.
-template<class Result, class Acc>
-inline constexpr bool implicit_fold_assignment = std::same_as<Result, Acc>
-    || (std::same_as<Result, int> && std::same_as<Acc, long long>)
-    || ((std::same_as<Result, int> || std::same_as<Result, long long>) && std::same_as<Acc, double>);
+template<class T, bool Wide = false> inline constexpr bool is_extrema_pair = false;
+template<class T, class U, bool Wide>
+requires (ExtremaScalar<T, Wide> && ExtremaScalar<U, Wide>)
+inline constexpr bool is_extrema_pair<std::pair<T, U>, Wide> = true;
 
-template<class T> inline constexpr bool is_extrema_pair = false;
-template<ExtremaScalar T, ExtremaScalar U>
-inline constexpr bool is_extrema_pair<std::pair<T, U>> = true;
-
-template<class Key, class T>
+template<class Key, class T, bool Wide = false>
 concept ExtremaProjection = requires(Key& key, const T& item) {
-    requires ExtremaNumber<decltype(std::invoke(key, item))>;
+    requires ExtremaNumber<decltype(std::invoke(key, item)), Wide>;
 };
 
 // Precondition: nonempty. The public-facing wrappers define their own empty behavior.
-template<bool Max, class T, ExtremaProjection<T> Key>
-std::size_t projected_extreme_position(const std::vector<T>& values, Key& key, const char* nan_error) {
+template<class Key, class T, class Validate>
+concept CheckedExtremaProjection = ExtremaProjection<Key, T, true>
+    || (!std::same_as<Validate, std::nullptr_t> && std::invocable<Key&, const T&>);
+
+template<bool Max, class T, class Iterator, class Sentinel, class Key, class Validate>
+auto projected_extreme_position(Iterator first, Sentinel last, Key& key, const char* nan_error, Validate& validate) {
     auto project = [&](const T& item) {
         auto value = std::invoke(key, item);
-        if constexpr (std::same_as<decltype(value), double>) {
+        if constexpr (!std::same_as<Validate, std::nullptr_t>) {
+            validate(value, nan_error);
+        } else if constexpr (std::floating_point<decltype(value)>) {
             if (std::isnan(value)) throw std::domain_error(nan_error);
         }
         return value;
     };
-    auto best_key = project(values.front());
-    std::size_t best = 0;
-    for (std::size_t i = 1; i < values.size(); ++i) {
-        const auto candidate = project(values[i]);
+    auto best_key = project(*first);
+    auto best = first;
+    std::size_t best_index = 0;
+    for (std::size_t i = 1; ++first != last; ++i) {
+        auto candidate = project(*first);
         if (Max ? best_key < candidate : candidate < best_key) {
-            best_key = candidate;
-            best = i;
+            best_key = std::move(candidate);
+            best = first;
+            best_index = i;
         }
     }
-    return best;
+    return std::pair(best, best_index);
 }
 
-template<bool Max, ExtremaNumber T, ExtremaProjection<T> Key>
-int projected_extreme_index(const std::vector<T>& values, Key&& key) {
-    if (values.empty()) return 0;
-    if (!std::in_range<int>(values.size() - 1))
+template<bool Max, class T, class R, class Key, class Validate = std::nullptr_t>
+requires CheckedExtremaProjection<Key, T, Validate>
+int projected_extreme_index(R&& values, std::size_t size, Key&& key, Validate validate = nullptr) {
+    if (size != 0 && !std::in_range<int>(size - 1))
         throw std::length_error("argmin/argmax: index does not fit i32");
-    return static_cast<int>(projected_extreme_position<Max>(values, key, "argmin/argmax: key must not be NaN"));
+    auto first = values.begin();
+    auto last = values.end();
+    if (first == last) return 0;
+    const auto result = projected_extreme_position<Max, T>(first, last, key, "argmin/argmax: key must not be NaN", validate);
+    return static_cast<int>(result.second);
 }
 
-template<bool Max, class T, ExtremaProjection<T> Key>
-requires (ExtremaScalar<T> || is_extrema_pair<T>)
-T projected_extreme_value(const std::vector<T>& values, Key&& key) {
-    if (values.empty()) throw std::out_of_range("min_by/max_by: empty array");
-    return values[projected_extreme_position<Max>(values, key, "min_by/max_by: key must not be NaN")];
+template<bool Max, class T, class R, class Key, class Validate = std::nullptr_t>
+requires CheckedExtremaProjection<Key, T, Validate> && std::is_copy_constructible_v<T>
+T projected_extreme_range_value(R&& values, Key&& key, Validate validate = nullptr) {
+    auto first = values.begin();
+    auto last = values.end();
+    if (first == last) throw std::out_of_range("min_by/max_by: empty array");
+    const auto result = projected_extreme_position<Max, T>(first, last, key, "min_by/max_by: key must not be NaN", validate);
+    return T(*result.first);
+}
+
+template<bool Max, class T, class Key, class Validate = std::nullptr_t>
+requires CheckedExtremaProjection<Key, T, Validate>
+int projected_extreme_index(const std::vector<T>& values, Key&& key, Validate validate = nullptr) {
+    return projected_extreme_index<Max, T>(values, values.size(), std::forward<Key>(key), validate);
+}
+
+template<bool Max, class T, class Key, class Validate = std::nullptr_t>
+requires CheckedExtremaProjection<Key, T, Validate> && std::is_copy_constructible_v<T>
+T projected_extreme_value(const std::vector<T>& values, Key&& key, Validate validate = nullptr) {
+    return projected_extreme_range_value<Max, T>(values, std::forward<Key>(key), validate);
 }
 
 template<class Item, class C> struct EnumerateView;
@@ -1480,6 +1352,8 @@ template<class T> struct is_vector : std::false_type {};
 template<class T, class A> struct is_vector<std::vector<T, A>> : std::true_type {};
 template<class T> struct is_deque : std::false_type {};
 template<class T, class A> struct is_deque<std::deque<T, A>> : std::true_type {};
+template<class T> struct is_list : std::false_type {};
+template<class T, class A> struct is_list<std::list<T, A>> : std::true_type {};
 template<class T> struct is_fixed_array : std::false_type {};
 template<class T, std::size_t N> struct is_fixed_array<std::array<T, N>> : std::true_type {};
 template<class T> struct is_cpp_sequence : std::false_type {};
@@ -1494,6 +1368,8 @@ template<class T, class A> struct vector_input_element<std::vector<T, A>> { usin
 template<class T> struct is_tuple : std::false_type {};
 template<class... Ts> struct is_tuple<std::tuple<Ts...>> : std::true_type {};
 template<class A, class B> struct is_tuple<std::pair<A, B>> : std::true_type {};
+template<class T> struct is_optional : std::false_type {};
+template<class T> struct is_optional<std::optional<T>> : std::true_type {};
 template<class T> struct is_associative : std::false_type {};
 template<class... Ts> struct is_associative<std::set<Ts...>> : std::true_type {};
 template<class... Ts> struct is_associative<std::multiset<Ts...>> : std::true_type {};
@@ -1503,9 +1379,6 @@ template<class... Ts> struct is_associative<std::unordered_set<Ts...>> : std::tr
 template<class... Ts> struct is_associative<std::unordered_multiset<Ts...>> : std::true_type {};
 template<class... Ts> struct is_associative<std::unordered_map<Ts...>> : std::true_type {};
 template<class... Ts> struct is_associative<std::unordered_multimap<Ts...>> : std::true_type {};
-
-template<class T> struct is_reference_list : std::false_type {};
-template<class T, class A> struct is_reference_list<std::list<T, A>> : std::true_type {};
 
 template<class T> struct is_reference_point : std::false_type {};
 template<class T, std::size_t N> struct is_reference_point<::Point<T, N>> : std::true_type {};
@@ -1542,14 +1415,13 @@ template<class T> T& reference_binding_index_source(T&& value) {
 template<class T> T& reference_binding_range(T&& value) {
     using U = std::remove_cvref_t<T>;
     constexpr bool owning_range = std::is_array_v<U> || is_fixed_array<U>::value || is_vector<U>::value
-                                  || is_deque<U>::value || is_reference_list<U>::value || is_associative<U>::value;
+                                  || is_deque<U>::value || is_list<U>::value || is_associative<U>::value;
     static_assert(owning_range, "ref loop requires a named owning array or standard container");
     if constexpr (owning_range)
         static_assert(std::is_lvalue_reference_v<std::ranges::range_reference_t<T>>,
                       "ref loop cannot bind to a copied element or proxy");
     return reference_binding_lvalue(std::forward<T>(value));
 }
-
 
 template<class Storage>
 class CheckedRangeStorage {
@@ -1574,6 +1446,11 @@ public:
     template<class Values>
     static CheckedRangeStorage minimum(const Values& values) {
         return CheckedRangeStorage(Storage::minimum(values));
+    }
+
+    template<class Values, class Validate>
+    static CheckedRangeStorage minimum_with_validator(const Values& values, Validate validate) {
+        return CheckedRangeStorage(Storage::minimum_with_validator(values, validate));
     }
 
     Storage& checked_range() {
@@ -1610,8 +1487,8 @@ class DynamicModint {
         return result;
     }
 
-    template<class Mint>
-    friend Mint checked_mint_raw(long long value);
+    template<class Mint, class Int>
+    friend Mint checked_mint_raw(Int value);
 
 public:
     class ModulusLock {
@@ -1633,10 +1510,17 @@ public:
         value_ = static_cast<unsigned int>(residue < 0 ? residue + modulus : residue);
     }
 
-    template<std::unsigned_integral T>
+    template<class T> requires (std::unsigned_integral<T> || std::same_as<T, ::u128>)
     explicit DynamicModint(T value) : value_(static_cast<unsigned int>(value % reduction_.umod())) {}
 
-    static void set_mod(long long modulus) {
+    template<class T> requires std::same_as<T, ::i128>
+    explicit DynamicModint(T value) {
+        const auto modulus = static_cast<long long>(reduction_.umod());
+        const auto residue = value % modulus;
+        value_ = static_cast<unsigned int>(residue < 0 ? residue + modulus : residue);
+    }
+
+    static void set_mod(::i128 modulus) {
         if (modulus < 1 || modulus > std::numeric_limits<int>::max())
             throw std::out_of_range("dynamic_modint: modulus must be a positive i32");
         if (modulus == reduction_.umod()) return;
@@ -1648,8 +1532,16 @@ public:
         ++generation_;
     }
 
+    template<class T> requires std::same_as<T, ::u128>
+    static void set_mod(T modulus) {
+        if (modulus == 0 || modulus > std::numeric_limits<int>::max())
+            throw std::out_of_range("dynamic_modint: modulus must be a positive i32");
+        set_mod(static_cast<::i128>(modulus));
+    }
+
+    static int current_modulus() { return static_cast<int>(reduction_.umod()); }
     int val() const { require_current(); return static_cast<int>(value_); }
-    int mod() const { require_current(); return static_cast<int>(reduction_.umod()); }
+    int mod() const { require_current(); return current_modulus(); }
 
     DynamicModint operator+() const { require_current(); return *this; }
     DynamicModint operator-() const {
@@ -1730,12 +1622,9 @@ public:
     friend bool operator==(const DynamicModint& a, const DynamicModint& b) { return a.val() == b.val(); }
 };
 
-template<class T> struct is_checked_dynamic_modint : std::false_type {};
-template<int Id> struct is_checked_dynamic_modint<DynamicModint<Id>> : std::true_type {};
-
-template<class Mint>
-Mint checked_mint_raw(long long value) {
-    if (value < 0 || value >= Mint{}.mod())
+template<class Mint, class Int>
+Mint checked_mint_raw(Int value) {
+    if (value < 0 || static_cast<::u128>(value) >= static_cast<::u128>(Mint{}.mod()))
         throw std::out_of_range("mint_raw: value must be in [0, mod)");
     if constexpr (is_checked_dynamic_modint<Mint>::value)
         return Mint::from_residue(static_cast<unsigned int>(value));
@@ -1743,17 +1632,12 @@ Mint checked_mint_raw(long long value) {
         return Mint::raw(static_cast<int>(value));
 }
 
-template<class T> void validate_current_modints(const T& value);
-
-template<class T>
-void validate_current_modints(const std::optional<T>& value) {
-    if (value) validate_current_modints(*value);
-}
-
 template<class T>
 void validate_current_modints(const T& value) {
     if constexpr (is_checked_dynamic_modint<T>::value) {
         (void)value.val();
+    } else if constexpr (is_optional<T>::value) {
+        if (value.has_value()) validate_current_modints(*value);
     } else if constexpr (is_tuple<T>::value) {
         std::apply([](const auto&... items) { (validate_current_modints(items), ...); }, value);
     } else if constexpr (requires { value.kuma_gen_value_fields(); }) {
@@ -1761,6 +1645,29 @@ void validate_current_modints(const T& value) {
     } else if constexpr (ac_detail::io::is_range_v<T>) {
         for (const auto& item : value) validate_current_modints(item);
     }
+}
+
+template<class T, bool CheckValues, bool CheckInitial, class R, class A, class F>
+std::vector<A> checked_prefix_scan_range(const R& values, std::size_t size, A initial, F&& op) {
+    if constexpr (CheckValues || CheckInitial) {
+        if constexpr (CheckValues) validate_current_modints(values);
+        if constexpr (CheckInitial) validate_current_modints(initial);
+        return ::ac_detail::prefix_scan_range<T>(values, size, initial, [&](A accumulator, T value) {
+            A next = std::invoke(op, A(accumulator), T(value));
+            validate_current_modints(accumulator);
+            validate_current_modints(value);
+            validate_current_modints(next);
+            return next;
+        });
+    } else {
+        return ::ac_detail::prefix_scan_range<T>(values, size, initial, std::forward<F>(op));
+    }
+}
+
+template<class T, class A, class F>
+std::vector<A> prefix_scan_modints(const std::vector<T>& values, A initial, F&& op) {
+    return checked_prefix_scan_range<T, is_checked_dynamic_modint<T>::value, is_checked_dynamic_modint<A>::value>(
+        values, values.size(), initial, std::forward<F>(op));
 }
 
 template<class Mint, class Storage>
@@ -1828,70 +1735,6 @@ public:
 };
 #endif
 
-#ifdef AC_HAS_ACL
-template<class T>
-inline constexpr bool mixed_aggregate_dynamic_element = is_checked_dynamic_modint<T>::value;
-#else
-template<class T>
-inline constexpr bool mixed_aggregate_dynamic_element = false;
-#endif
-
-template<class T>
-void validate_mixed_aggregate_element(const T& value) {
-#ifdef AC_HAS_ACL
-    validate_current_modints(value);
-#else
-    (void)value;
-#endif
-}
-
-// The mixed Kuma member forms retain the checked key/value contract without
-// changing the more general C++ free functions.
-template<class T> struct MixedAggregateKey : KumaOrderedValue<T> {};
-template<class T>
-struct MixedAggregateKey<::ac::descending_integral_key<T>> : std::true_type {};
-template<class... Ts>
-struct MixedAggregateKey<std::tuple<Ts...>>
-    : std::bool_constant<((!std::is_reference_v<Ts> && MixedAggregateKey<std::remove_cv_t<Ts>>::value) && ...)> {};
-template<class A, class B>
-struct MixedAggregateKey<std::pair<A, B>> : MixedAggregateKey<std::tuple<A, B>> {};
-
-template<class R, class Key>
-auto mixed_count_by(const R& values, Key&& key) {
-    auto checked_key = [&](const auto& item) {
-        validate_mixed_aggregate_element(item);
-        auto result = std::invoke(key, item);
-        static_assert(MixedAggregateKey<decltype(result)>::value,
-                      "count_by requires an owning ordered key");
-        validate_mixed_aggregate_element(item);
-        return result;
-    };
-    return ::ac_detail::count_by_impl(values, checked_key);
-}
-
-template<class R, class Key, class Value>
-auto mixed_sum_by_key(const R& values, Key&& key, Value&& project) {
-    auto checked_key = [&](const auto& item) {
-        validate_mixed_aggregate_element(item);
-        auto result = std::invoke(key, item);
-        static_assert(MixedAggregateKey<decltype(result)>::value,
-                      "sum_by_key requires an owning ordered key");
-        validate_mixed_aggregate_element(item);
-        return result;
-    };
-    auto checked_project = [&](const auto& item) {
-        validate_mixed_aggregate_element(item);
-        auto result = std::invoke(project, item);
-        static_assert(std::same_as<decltype(result), int> ||
-                      std::same_as<decltype(result), long long> ||
-                      std::same_as<decltype(result), double>,
-                      "sum_by_key requires i32, i64, or f64 values");
-        validate_mixed_aggregate_element(item);
-        return result;
-    };
-    return ::ac_detail::sum_by_key_impl(values, checked_key, checked_project);
-}
-
 template<class T>
 T read() {
     if constexpr (requires(T& v) { kuma_fields(v); }) {
@@ -1904,14 +1747,38 @@ T read() {
         T result{};
         for (auto& value : result) value = read<typename T::value_type>();
         return result;
+    } else if constexpr (is_optional<T>::value) {
+        return T(std::in_place, read<typename T::value_type>());
     } else if constexpr (is_tuple<T>::value) {
         T value{};
         std::apply([&](auto&... fields) {
             ((fields = read<std::remove_cvref_t<decltype(fields)>>()), ...);
         }, value);
         return value;
+#ifdef kuma_gen_check_unsigned_input
+    } else if constexpr (std::same_as<T, unsigned int> || std::same_as<T, unsigned long long>
+                         || std::same_as<T, ::u128>) {
+        return read_checked_unsigned<T>();
+#endif
+#ifdef kuma_gen_check_ld_input
+    } else if constexpr (std::same_as<T, long double>) {
+        return read_checked_ld();
+#endif
 #ifdef AC_HAS_ACL
-    } else if constexpr (atcoder::internal::is_static_modint<T>::value || is_checked_dynamic_modint<T>::value) {
+    } else if constexpr (atcoder::internal::is_static_modint<T>::value) {
+        const long long value = read<long long>();
+        // Formatted extraction accepts a numeric prefix. A typed modint
+        // input must consume the whole whitespace-delimited integer.
+        const auto next = std::cin.rdbuf()->sgetc();
+        using Traits = std::char_traits<char>;
+        if (!Traits::eq_int_type(next, Traits::eof()) &&
+            !std::use_facet<std::ctype<char>>(std::cin.getloc()).is(
+                std::ctype_base::space, Traits::to_char_type(next))) {
+            std::cin.setstate(std::ios::failbit);
+            check_input();
+        }
+        return T(value);
+    } else if constexpr (is_checked_dynamic_modint<T>::value) {
         return T(read<long long>());
 #endif
     } else {
@@ -1921,23 +1788,129 @@ T read() {
     }
 }
 
+template<class T, class V>
+T checked_unsigned_cast(V value) {
+    if constexpr (std::same_as<V, ::i128>) {
+        if (value < 0) throw std::overflow_error("unsigned integer: result out of range");
+    }
+    if (static_cast<::u128>(value) > std::numeric_limits<T>::max())
+        throw std::overflow_error("unsigned integer: result out of range");
+    return static_cast<T>(value);
+}
+
 template<class T>
-void validate_axis_keys(const T& values) {
-    if constexpr (ac_detail::io::is_range_v<T>) {
-        for (const auto& value : values) validate_axis_keys(value);
+T checked_u128_to_signed(::u128 value) {
+    return checked_integral_cast<T>(value);
+}
+
+template<char Op>
+::u128 checked_u128_arithmetic(::u128 a, ::u128 b) {
+    if constexpr (Op == '/' || Op == '%') {
+        if (b == 0) throw std::domain_error("u128 division by zero");
+        if constexpr (Op == '/') return a / b;
+        else return a % b;
     } else {
-        ::ac_detail::validate_ordered_finite(values);
+        ::u128 result{};
+        bool overflow;
+        if constexpr (Op == '+') overflow = __builtin_add_overflow(a, b, &result);
+        else if constexpr (Op == '-') overflow = __builtin_sub_overflow(a, b, &result);
+        else overflow = __builtin_mul_overflow(a, b, &result);
+        if (overflow) throw std::overflow_error("u128: result out of range");
+        return result;
     }
 }
 
-template<class R>
-void scan_kuma_sequence(R& target) {
-    using Element = typename R::value_type;
-    for (auto&& element : target) {
-        if constexpr (is_vector<Element>::value || is_deque<Element>::value)
-            scan_kuma_sequence(element);
-        else
-            element = read<Element>();
+// At least one operand is u128. Inspect a signed operand before casting it.
+template<class A, class B>
+int compare_u128_integers(A a, B b) {
+    if constexpr (std::signed_integral<A> || std::same_as<A, ::i128>)
+        if (a < 0) return -1;
+    if constexpr (std::signed_integral<B> || std::same_as<B, ::i128>)
+        if (b < 0) return 1;
+    const auto left = static_cast<::u128>(a), right = static_cast<::u128>(b);
+    return (left > right) - (left < right);
+}
+
+template<bool Maximum, class T, class U>
+bool checked_integer_extreme_update(T& target, U candidate) {
+    bool better;
+    if constexpr (std::same_as<T, ::u128> || std::same_as<U, ::u128>) {
+        const auto order = compare_u128_integers(target, candidate);
+        better = Maximum ? order < 0 : order > 0;
+    } else {
+        const auto current = static_cast<::i128>(target);
+        const auto proposed = static_cast<::i128>(candidate);
+        better = Maximum ? current < proposed : proposed < current;
+    }
+    if (!better) return false;
+
+    T converted;
+    if (__builtin_add_overflow(candidate, 0, &converted))
+        throw std::overflow_error(std::string(Maximum ? "chmax" : "chmin") +
+                                  ": candidate does not fit the destination type");
+    target = converted;
+    return true;
+}
+
+template<class T>
+struct Integer128FallbackHash {
+    std::size_t operator()(T value) const noexcept {
+        const auto bits = static_cast<::u128>(value);
+        const auto low = static_cast<unsigned long long>(bits);
+        const auto high = static_cast<unsigned long long>(bits >> 64);
+        const auto mixed = low ^ (high + 0x9e3779b97f4a7c15ULL + (low << 6) + (low >> 2));
+        return std::hash<unsigned long long>{}(mixed);
+    }
+};
+
+template<class T>
+using Integer128Hash = std::conditional_t<
+    requires(T value) { std::hash<T>{}(value); }, std::hash<T>, Integer128FallbackHash<T>>;
+
+template<class T, class Validate>
+void validate_axis_keys(const T& values, const Validate& validate) {
+    if constexpr (ac_detail::io::is_range_v<T>) {
+        for (const auto& value : values) validate_axis_keys(value, validate);
+    } else {
+        validate(values);
+    }
+}
+
+template<class T>
+decltype(auto) scan_kuma_fields(T& target) {
+    if constexpr (is_tuple<T>::value) return (target);
+    else return kuma_fields(target);
+}
+
+template<class T>
+consteval bool scan_uses_existing_shape() {
+    if constexpr (is_vector<T>::value || is_deque<T>::value || is_list<T>::value) {
+        return true;
+    } else if constexpr (is_fixed_array<T>::value) {
+        return scan_uses_existing_shape<typename T::value_type>();
+    } else if constexpr (is_tuple<T>::value || requires(T& value) { kuma_fields(value); }) {
+        using Fields = std::remove_cvref_t<decltype(scan_kuma_fields(std::declval<T&>()))>;
+        return []<std::size_t... I>(std::index_sequence<I...>) {
+            return (scan_uses_existing_shape<std::remove_cvref_t<std::tuple_element_t<I, Fields>>>() || ...);
+        }(std::make_index_sequence<std::tuple_size_v<Fields>>{});
+    } else {
+        return false;
+    }
+}
+
+template<class T>
+void scan_kuma_sequence(T& target) {
+    if constexpr (!scan_uses_existing_shape<T>()) {
+        target = read<T>();
+    } else if constexpr (is_tuple<T>::value || requires(T& value) { kuma_fields(value); }) {
+        std::apply([](auto&... fields) { (scan_kuma_sequence(fields), ...); }, scan_kuma_fields(target));
+    } else {
+        for (auto&& element : target) {
+            if constexpr (std::same_as<typename T::value_type, bool>)
+                element = read<bool>();
+            else
+                scan_kuma_sequence(element);
+        }
     }
 }
 
@@ -1948,11 +1921,12 @@ auto checked_axis_sum(const R& values) {
     return ::ac_detail::nested_sum::axis_sum_impl<Axis, true>(values);
 }
 
-template<std::size_t Axis, bool Maximum, class R>
-auto checked_axis_extreme(const R& values) {
+template<std::size_t Axis, bool Maximum, class R,
+         class Validate = decltype([](const auto& value) { ::ac_detail::validate_ordered_finite(value); })>
+auto checked_axis_extreme(const R& values, Validate validate = {}) {
     if (!::ac_detail::nested_sum::rectangular(values))
         throw std::invalid_argument("axis_min/axis_max: expected a rectangular array");
-    validate_axis_keys(values);
+    validate_axis_keys(values, validate);
     if constexpr (Maximum) return ::axis_max<Axis>(values);
     else return ::axis_min<Axis>(values);
 }
@@ -2013,6 +1987,23 @@ public:
 template<class T, class R>
 auto forward_values(const R& values) { return ForwardValues<T, R>(values); }
 
+template<class T, class V, class... Rest>
+T call_spread_value(std::size_t index, V& values, Rest&... rest) {
+    if (index < values.size()) {
+        using Item = typename V::value_type;
+        using Value = std::remove_cvref_t<T>;
+        if constexpr (std::same_as<T, Item>) return std::move(values[index]);
+        else if constexpr (std::same_as<T, const Value&> && std::same_as<Item, Value>
+                           && std::is_lvalue_reference_v<decltype(values[index])>) return values[index];
+        else if constexpr (std::is_lvalue_reference_v<T>
+                           && std::same_as<Item, std::reference_wrapper<std::remove_reference_t<T>>>)
+            return values[index].get();
+        else throw std::invalid_argument("call spread: array element type does not match parameter type");
+    }
+    if constexpr (sizeof...(Rest) != 0) return call_spread_value<T>(index - values.size(), rest...);
+    else throw std::length_error("call spread: array length does not match parameter count");
+}
+
 template<bool Last, class Range, class Predicate, class Projection = std::identity>
 int checked_view_index(const Range& values, Predicate predicate, Projection projection = {}) {
     std::size_t index = 0;
@@ -2071,12 +2062,13 @@ auto checked_view_adjacent(const R& values, Pred predicate) {
     }
 }
 
-template<class T, bool Minimum, bool Maximum, class R>
-auto checked_view_extrema(const R& values) {
+template<class T, bool Minimum, bool Maximum, class R,
+         class Validate = decltype([](const T& value) { ::ac_detail::validate_ordered_finite(value); })>
+auto checked_view_extrema(const R& values, Validate validate = {}) {
     std::optional<T> low, high;
     for (const auto& element : values) {
         T value(element);
-        ::ac_detail::validate_ordered_finite(value);
+        validate(value);
         if constexpr (Minimum) {
             if (!low || value < *low) low.emplace(value);
         }
@@ -2091,8 +2083,9 @@ auto checked_view_extrema(const R& values) {
     else return high;
 }
 
-template<bool Flip, class R>
-auto checked_swap_key_value(const R& values) {
+template<bool Flip, class R,
+         class Validate = decltype([](const auto& key) { ::ac_detail::validate_ordered_finite(key); })>
+auto checked_swap_key_value(const R& values, Validate validate = {}) {
     using Item = std::ranges::range_value_t<R>;
     if constexpr (Flip) {
         using Key = std::remove_cvref_t<decltype(std::get<1>(std::declval<Item>()))>;
@@ -2100,23 +2093,37 @@ auto checked_swap_key_value(const R& values) {
         std::map<Key, Mapped> result;
         for (const auto& item : values) {
             const auto& key = std::get<1>(item);
-            ::ac_detail::validate_ordered_finite(key);
+            validate(key);
             if (!result.try_emplace(key, std::get<0>(item)).second)
                 throw std::invalid_argument("swap_key_value: duplicated values are not invertible");
         }
         return result;
     } else {
-        if (values.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-            throw std::length_error("swap_key_value: input too large for i32 indices");
+        if constexpr (requires { values.size(); }) {
+            if (values.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw std::length_error("swap_key_value: input too large for i32 indices");
+        }
         std::map<Item, int> result;
         int index = 0;
         for (const auto& key : values) {
-            ::ac_detail::validate_ordered_finite(key);
+            if (index == std::numeric_limits<int>::max())
+                throw std::length_error("swap_key_value: input too large for i32 indices");
+            validate(key);
             if (!result.try_emplace(key, index++).second)
                 throw std::invalid_argument("swap_key_value: duplicated values are not invertible");
         }
         return result;
     }
+}
+
+template<class Map, class Compare>
+auto stable_sort_by_mapped_value(const Map& source, Compare compare) {
+    using Item = std::pair<typename Map::key_type, typename Map::mapped_type>;
+    std::vector<Item> result(source.begin(), source.end());
+    std::stable_sort(result.begin(), result.end(), [&](const Item& left, const Item& right) {
+        return std::invoke(compare, left.second, right.second);
+    });
+    return result;
 }
 
 template<class I>
@@ -2194,15 +2201,26 @@ template<class T, class A> inline constexpr bool is_index_edit_sequence<std::deq
 template<class T, class A> inline constexpr bool is_index_edit_sequence<std::list<T, A>> = true;
 template<class T, class A> inline constexpr bool is_index_edit_sequence<std::basic_string<char, T, A>> = true;
 
-template<class T> inline constexpr bool is_range_push_adaptor = false;
-template<class T, class C> inline constexpr bool is_range_push_adaptor<std::queue<T, C>> = true;
-template<class T, class C> inline constexpr bool is_range_push_adaptor<std::stack<T, C>> = true;
-template<class T, class C, class Compare>
-inline constexpr bool is_range_push_adaptor<std::priority_queue<T, C, Compare>> = true;
+template<class R>
+inline constexpr bool is_index_emplace_sequence = is_index_edit_sequence<R>
+    && !requires { typename R::traits_type; };
 
 template<class R, class I>
 void sequence_insert_at(R& values, I index, typename R::value_type&& item) {
     values.insert(sequence_index_iterator(values, index, true), std::move(item));
+}
+
+template<class R, class I, class... Args>
+void sequence_emplace_at(R& values, I index, Args&&... args) {
+    using Item = typename R::value_type;
+    auto item = Item(std::forward<Args>(args)...);
+    sequence_insert_at(values, index, std::move(item));
+}
+
+template<class T>
+auto sequence_emplace_arg(T value) {
+    if constexpr (std::same_as<T, std::vector<bool>::reference>) return static_cast<bool>(value);
+    else return value;
 }
 
 template<class R, class I>
@@ -2229,14 +2247,15 @@ typename R::value_type sequence_pop_at(R& values, I index) {
     return item;
 }
 
-template<class T, class Less = std::less<>>
-void list_merge(std::list<T>& target, std::list<T>& source, Less less = {}) {
+template<class T, class Less = std::less<>,
+         class Validate = decltype([](const T& item) { ::ac_detail::validate_ordered_finite(item); })>
+void list_merge(std::list<T>& target, std::list<T>& source, Less less = {}, Validate validate = {}) {
     if (&target == &source) return;
     if (source.size() > target.max_size() - target.size())
         throw std::length_error("merge: combined size exceeds list max_size");
     if constexpr (std::is_same_v<Less, std::less<>>) {
-        for (const auto& value : target) ::ac_detail::validate_ordered_finite(value);
-        for (const auto& value : source) ::ac_detail::validate_ordered_finite(value);
+        for (const auto& value : target) validate(value);
+        for (const auto& value : source) validate(value);
     }
     const auto compare = std::ref(less);
     if (!std::is_sorted(target.cbegin(), target.cend(), compare)
@@ -2245,9 +2264,9 @@ void list_merge(std::list<T>& target, std::list<T>& source, Less less = {}) {
     target.merge(source, compare);
 }
 
-template<class T>
-void list_splice(std::list<T>& target, long long position, std::list<T>& source,
-                 std::optional<long long> left = {}, std::optional<long long> right = {}) {
+template<class T, class Position, class Left = long long, class Right = long long>
+void checked_list_splice(std::list<T>& target, Position position, std::list<T>& source,
+                         std::optional<Left> left = {}, std::optional<Right> right = {}) {
     const auto pos = checked_vector_index(position, target.size(), true, "splice: destination out of range");
     const bool same = &target == &source;
     const auto first = left ? checked_vector_index(*left, source.size(), right.has_value(),
@@ -2272,6 +2291,12 @@ void list_splice(std::list<T>& target, long long position, std::list<T>& source,
 }
 
 template<class T>
+void list_splice(std::list<T>& target, long long position, std::list<T>& source,
+                 std::optional<long long> left = {}, std::optional<long long> right = {}) {
+    checked_list_splice(target, position, source, left, right);
+}
+
+template<class T>
 std::set<T> read_set(int size) {
     std::set<T> result;
     for (int i = 0; i < size; ++i)
@@ -2279,143 +2304,50 @@ std::set<T> read_set(int size) {
     return result;
 }
 
-template<class C, class R>
-C associative_from_rows(const R& rows) {
+template<class C, class R,
+         class Validate = decltype([](const auto& key) { ::ac_detail::validate_ordered_finite(key); })>
+C associative_from_rows(const R& rows, Validate validate = {}) {
     C result;
     for (const auto& row : rows) {
         if constexpr (requires { typename C::mapped_type; }) {
-            ::ac_detail::validate_ordered_finite(std::get<0>(row));
+            validate(std::get<0>(row));
             if constexpr (requires { result.insert_or_assign(std::get<0>(row), std::get<1>(row)); })
                 result.insert_or_assign(std::get<0>(row), std::get<1>(row));
             else
                 result.emplace(std::get<0>(row), std::get<1>(row));
         } else {
-            ::ac_detail::validate_ordered_finite(row);
+            validate(row);
             result.emplace(row);
         }
     }
     return result;
 }
 
-template<class Map>
-bool dict_try_emplace_default(Map& target, typename Map::key_type&& key) {
-    using Mapped = typename Map::mapped_type;
-    if constexpr (std::is_default_constructible_v<Mapped>) {
-        return target.try_emplace(std::move(key)).second;
-    } else {
-        static_assert(std::is_default_constructible_v<Mapped>,
-                      "try_emplace: a value is required for this mapped type");
-        return false;
-    }
+template<class C,
+         class Validate = decltype([](const auto& key) { ::ac_detail::validate_ordered_finite(key); })>
+C read_associative(long long n, Validate validate = {}) {
+    return read_counted_associative<C>(dimension(n), validate);
 }
 
-template<class Entry, class Container>
-std::optional<Entry> associative_extract(Container& source, const typename Container::key_type& key) {
-    if constexpr (std::is_nothrow_move_constructible_v<Entry>) {
-        auto node = source.extract(key);
-        if (node.empty()) return std::nullopt;
-        if constexpr (requires { typename Container::mapped_type; })
-            return std::optional<Entry>(std::in_place, std::move(node.key()), std::move(node.mapped()));
-        else
-            return std::optional<Entry>(std::in_place, std::move(node.value()));
-    } else {
-        const auto position = [&] {
-            if constexpr (requires { source.key_comp(); }) {
-                const auto [first, last] = source.equal_range(key);
-                return first == last ? source.end() : first;
-            } else {
-                return source.find(key);
-            }
-        }();
-        if (position == source.end()) return std::nullopt;
-        // The return object is constructed before local objects are destroyed.
-        // If copying throws, leave the entry in its original container.
-        struct EraseAfterCopy {
-            Container& source;
-            typename Container::iterator position;
-            int exceptions = std::uncaught_exceptions();
-
-            ~EraseAfterCopy() {
-                if (std::uncaught_exceptions() == exceptions) source.erase(position);
-            }
-        } erase{source, position};
-        return std::optional<Entry>(std::in_place, *position);
-    }
+template<class T, class Validate = decltype([](const T& key) { ::ac_detail::validate_ordered_finite(key); })>
+SetPriorityQueue<T> read_setpq(long long count, const SetPriorityOrder<T>& order, Validate validate = {}) {
+    return read_setpq_with<T>(dimension(count), order, [] { return read<T>(); }, std::ref(validate));
 }
 
-template<class C>
-C read_associative(long long n) {
-    const int size = dimension(n);
-    C result;
-    for (int i = 0; i < size; ++i) {
-        auto key = read<typename C::key_type>();
-        ::ac_detail::validate_ordered_finite(key);
-        if constexpr (requires { typename C::mapped_type; }) {
-            auto value = read<typename C::mapped_type>();
-            if constexpr (requires { result.insert_or_assign(std::move(key), std::move(value)); })
-                result.insert_or_assign(std::move(key), std::move(value));
-            else
-                result.emplace(std::move(key), std::move(value));
-        } else {
-            result.emplace(std::move(key));
-        }
-    }
-    return result;
-}
-
-template<class T>
-struct SetPriorityOrder {
-    bool min_first = false;
-    bool operator()(const T& a, const T& b) const { return min_first ? b < a : a < b; }
-};
-
-template<class T>
-using SetPriorityQueue = ::setpq<T, SetPriorityOrder<T>>;
-
-template<class T>
-SetPriorityQueue<T> make_setpq(const std::vector<T>& values, bool min_first) {
-    SetPriorityQueue<T> result(SetPriorityOrder<T>{min_first});
-    for (const auto& value : values) {
-        ::ac_detail::validate_ordered_finite(value);
-        result.push(value);
-    }
-    return result;
-}
-
-template<class T>
-SetPriorityQueue<T> read_setpq(long long count, bool min_first) {
-    const int size = dimension(count);
-    SetPriorityQueue<T> result(SetPriorityOrder<T>{min_first});
-    for (int i = 0; i < size; ++i) {
-        auto value = read<T>();
-        ::ac_detail::validate_ordered_finite(value);
-        result.push(std::move(value));
-    }
-    return result;
-}
-
-template<class Heap>
-Heap make_checked_heap(std::vector<typename Heap::value_type> values) {
-    for (const auto& value : values) ::ac_detail::validate_ordered_finite(value);
+template<class Heap, class Validate = decltype([](const auto& value) { ::ac_detail::validate_ordered_finite(value); })>
+Heap make_checked_heap(std::vector<typename Heap::value_type> values, Validate validate = {}) {
+    for (const auto& value : values) validate(value);
     return Heap(typename Heap::value_compare{}, std::move(values));
 }
 
-template<class C, bool CheckFinite = false>
-C read_container(long long n) {
+template<class C, bool CheckFinite = false,
+         class Validate = decltype([](const auto& value) { ::ac_detail::validate_ordered_finite(value); })>
+C read_container(long long n, Validate validate = {}) {
     const int size = dimension(n);
-    C result;
-    using T = typename C::value_type;
-    for (int i = 0; i < size; ++i) {
-        if constexpr (requires(C& container, T value) { container.push_back(std::move(value)); })
-            result.push_back(read<T>());
-        else if constexpr (CheckFinite) {
-            auto value = read<T>();
-            ::ac_detail::validate_ordered_finite(value);
-            result.push(std::move(value));
-        } else
-            result.push(read<T>());
-    }
-    return result;
+    if constexpr (CheckFinite)
+        return read_linear_container<C>(size, validate);
+    else
+        return read_linear_container<C>(size);
 }
 
 template<class K, class V>
@@ -2587,8 +2519,6 @@ struct RecordOutputFallback {
     RecordOutputFallback(std::ostream& output) : stream(output) {}
 };
 
-template<class T> struct RecordOptional : std::false_type {};
-template<class T> struct RecordOptional<std::optional<T>> : std::true_type {};
 
 // Native range/adaptor insertion templates do not constrain their elements.
 // Check the formatter's leaves before advertising an ostream overload.
@@ -2605,7 +2535,7 @@ consteval bool record_output_supported() {
         }(std::make_index_sequence<std::tuple_size_v<U>>{});
     } else if constexpr (::ac_detail::io::is_range_v<U>) {
         return record_output_supported<decltype(*std::begin(std::declval<const U&>())), Seen..., U>();
-    } else if constexpr (RecordOptional<U>::value || requires { typename U::container_type; typename U::value_type; }) {
+    } else if constexpr (is_optional<U>::value || requires { typename U::container_type; typename U::value_type; }) {
         return record_output_supported<typename U::value_type, Seen..., U>() &&
             requires(std::ostream& out, const U& leaf) { out << leaf; };
     } else {
@@ -2623,6 +2553,11 @@ struct PrintOptions {
 template<class T>
 void write_value_to(const T& value, const PrintOptions& options, std::ostream& output) {
     using U = std::remove_cvref_t<T>;
+#ifdef kuma_gen_struct_format
+    if constexpr (::kuma_struct_format::describes_any<T, 0, false>())
+        ::kuma_struct_format::write(output, value, &output == &std::cerr);
+    else
+#endif
     if constexpr (is_vector<U>::value || is_deque<U>::value || is_cpp_sequence<U>::value || is_associative<U>::value || is_kuma_view<U>::value) {
         using E = typename U::value_type;
         const auto& separator = (is_vector<E>::value || is_deque<E>::value || is_cpp_sequence<E>::value || is_associative<E>::value || is_tuple<E>::value || requires(const E& v) { kuma_fields(v); })
@@ -2646,41 +2581,8 @@ void write_value_to(const T& value, const PrintOptions& options, std::ostream& o
             };
             (emit(fields), ...);
         }, value);
-    } else if constexpr (std::is_same_v<U, bool> || std::is_same_v<U, std::vector<bool>::reference>) {
-        output << (static_cast<bool>(value) ? "true" : "false");
-    } else if constexpr (std::is_floating_point_v<U>) {
-        const auto previous_precision = output.precision();
-        try {
-            output << std::setprecision(std::numeric_limits<U>::max_digits10) << value;
-        } catch (...) {
-            output.precision(previous_precision);
-            throw;
-        }
-        output.precision(previous_precision);
     } else {
-        output << value;
-    }
-}
-
-// Keep each composite element distinct; the regular writer flattens tuples.
-template<class T>
-void write_sorted_list_item(std::ostream& output, const T& value) {
-    if constexpr (requires { value.kuma_gen_value_fields(); }) {
-        write_sorted_list_item(output, value.kuma_gen_value_fields());
-    } else if constexpr (KumaTupleValue<std::remove_cvref_t<T>>::value) {
-        output.put('(');
-        bool first = true;
-        std::apply([&](const auto&... fields) {
-            auto emit = [&](const auto& field) {
-                if (!first) output << ", ";
-                first = false;
-                write_sorted_list_item(output, field);
-            };
-            (emit(fields), ...);
-        }, value);
-        output.put(')');
-    } else {
-        write_value_to(value, PrintOptions{}, output);
+        write_scalar_value(output, value);
     }
 }
 
@@ -2689,17 +2591,22 @@ void write_value(const T& value, const PrintOptions& options) {
     write_value_to(value, options, std::cout);
 }
 
-template<class... Ts>
-void (print)(const PrintOptions& options, const Ts&... values) {
+template<class Emit>
+void print_with(const PrintOptions& options, Emit emit_values) {
     bool first = true;
     auto emit = [&](const auto& value) {
         if (!first) std::cout << options.sep;
         first = false;
         write_value(value, options);
     };
-    (emit(values), ...);
+    emit_values(emit);
     std::cout << options.end;
     if (options.flush) std::cout.flush();
+}
+
+template<class... Ts>
+void (print)(const PrintOptions& options, const Ts&... values) {
+    print_with(options, [&](const auto& emit) { (emit(values), ...); });
 }
 
 struct Range;
@@ -2715,6 +2622,11 @@ template<class T> inline constexpr bool debug_preview_range<SubmasksView<T>> = t
 
 template<class T>
 void debug_write_value(const T& value, const PrintOptions& options) {
+#ifdef kuma_gen_struct_format
+    if constexpr (::kuma_struct_format::describes_any<T>())
+        ::kuma_struct_format::write(std::cerr, value, true);
+    else
+#endif
     if constexpr (debug_preview_range<T>) {
         constexpr std::size_t max_elements = 100; // Same element limit as trace.
         auto it = value.begin();
@@ -2775,14 +2687,17 @@ std::vector<T> filter(const std::vector<T>& values, F callback) {
     return ::filter_vec(values, std::move(callback));
 }
 
-template<class R, class Key, class Compare>
+template<bool CheckFinite = true, class R, class Key, class Compare>
 auto argsort_by(const R& values, Key key, Compare compare) {
     using KeyValue = std::decay_t<std::invoke_result_t<Key&, std::ranges::range_reference_t<const R>>>;
     std::vector<KeyValue> keys;
-    keys.reserve(::ac_detail::checked_range_index(values.size()));
+    if constexpr (requires { values.size(); })
+        keys.reserve(::ac_detail::checked_range_index(values.size()));
     for (const auto& value : values) {
+        if (keys.size() == static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            throw std::length_error("argsort: input too large");
         auto projected = std::invoke(key, value);
-        ::ac_detail::validate_ordered_finite(projected);
+        if constexpr (CheckFinite) ::ac_detail::validate_ordered_finite(projected);
         keys.push_back(std::move(projected));
     }
     return ::argsort(keys, std::move(compare));
@@ -2798,6 +2713,13 @@ long long algorithm_index(T value) {
     static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>,
                   "algorithm start/end must be integer indices");
     return numeric_cast<long long>(value);
+}
+
+template<class T>
+long long checked_algorithm_index(T value) {
+    if (value < 0 || static_cast<u128>(value) > static_cast<u128>(std::numeric_limits<long long>::max()))
+        error("algorithm range requires 0 <= start <= end <= size");
+    return static_cast<long long>(value);
 }
 
 template<class R>
@@ -2827,9 +2749,33 @@ void sequence_sort(R& values, long long start, std::optional<long long> end, Val
     const auto less = [&](const auto& left, const auto& right) {
         return std::invoke(compare, std::invoke(project, left), std::invoke(project, right));
     };
-    if constexpr (!std::ranges::random_access_range<R>) values.sort(less);
-    else if constexpr (Stable) std::stable_sort(first, last, less);
+    if constexpr (!std::ranges::random_access_range<R>) {
+        if constexpr (is_index_edit_sequence<R>) {
+            // Among the index-edit sequences, only std::list is non-random-access.
+            if (first != values.begin() || last != values.end()) {
+                std::vector<decltype(first)> order;
+                order.reserve(end.value_or(numeric_cast<long long>(values.size())) - start);
+                for (auto it = first; it != last; ++it) order.push_back(it);
+                // Plan the order before splicing so callbacks see the list intact.
+                std::stable_sort(order.begin(), order.end(),
+                                 [&](auto left, auto right) { return less(*left, *right); });
+                for (auto it : order) values.splice(last, values, it);
+                return;
+            }
+        }
+        values.sort(less);
+    } else if constexpr (Stable) std::stable_sort(first, last, less);
     else std::sort(first, last, less);
+}
+
+template<class T, class A, class Compare = std::nullptr_t>
+void sort_range(std::list<T, A>& values, long long start, std::optional<long long> end, Compare compare = {}) {
+    if constexpr (std::same_as<Compare, std::nullptr_t>) {
+        const auto validate = [](const auto& item) { ::ac_detail::validate_ordered_finite(item); };
+        sequence_sort<false>(values, start, end, validate, std::less<>{});
+    } else {
+        sequence_sort<false>(values, start, end, nullptr, std::move(compare));
+    }
 }
 
 template<class R>
@@ -2884,40 +2830,6 @@ std::vector<T> reversed(std::vector<T> values) {
     kuma_rt::reverse(values);
     return values;
 }
-
-struct Range {
-    struct Iterator {
-        using difference_type = std::ptrdiff_t;
-        long long value = 0, stop = 0, step = 1;
-        bool done = true;
-        long long operator*() const { return value; }
-        Iterator& operator++() {
-            const __int128 next = static_cast<__int128>(value) + step;
-            done = step > 0 ? next >= stop : next <= stop;
-            if (!done) value = static_cast<long long>(next);
-            return *this;
-        }
-        Iterator operator++(int) {
-            auto previous = *this;
-            ++*this;
-            return previous;
-        }
-        bool operator==(const Iterator& other) const {
-            if (done || other.done) return done && other.done;
-            return value == other.value && stop == other.stop && step == other.step;
-        }
-        bool operator!=(const Iterator& other) const { return !(*this == other); }
-    };
-    long long first, last, step = 1;
-    Iterator begin() const { return {first, last, step, step > 0 ? first >= last : first <= last}; }
-    Iterator end() const { return {last, last, step, true}; }
-};
-
-inline Range range(long long begin, long long end, long long step = 1) {
-    if (step == 0) error("range step must not be zero");
-    return {begin, end, step};
-}
-inline Range range(long long end) { return range(0, end); }
 
 enum class BoundKind { Lower, Upper, Equal };
 
@@ -3288,19 +3200,45 @@ long long range_bound(T value) {
     }
     return static_cast<long long>(value);
 }
-// Braced arguments are evaluated left-to-right, exactly once in mixed code.
-inline Range range_args(std::initializer_list<long long> args) {
-    auto p = args.begin();
-    if (args.size() == 1) return range(p[0]);
-    if (args.size() == 2) return range(p[0], p[1]);
-    if (args.size() == 3) return range(p[0], p[1], p[2]);
-    error("range needs one to three arguments");
-}
-
 inline long long count(long long n) {
     if (n < 0) error("repeat count must not be negative");
     return n;
 }
+
+// Unlike checked_index, this guard never wraps a negative index.
+template<class I>
+concept guard_integer = !std::same_as<I, bool> &&
+    (std::integral<I> || std::same_as<I, __int128> || std::same_as<I, unsigned __int128>);
+
+template<class C>
+concept guard_sequence = std::ranges::random_access_range<const C> &&
+    requires(const C& c) { c.size(); c[std::size_t{}]; };
+
+template<guard_sequence C, guard_integer I>
+constexpr bool has_index(const C& sequence, I index) {
+    if constexpr (std::is_signed_v<I> || std::same_as<I, __int128>) {
+        if (index < 0) return false;
+    }
+    return static_cast<unsigned __int128>(index) <
+           static_cast<unsigned __int128>(sequence.size());
+}
+
+template<guard_sequence C, guard_integer R, guard_integer I>
+    requires guard_sequence<std::remove_cvref_t<decltype(std::declval<const C&>()[std::size_t{}])>>
+constexpr bool has_index(const C& grid, R row, I column) {
+    return ::kuma_rt::has_index(grid, row) &&
+           ::kuma_rt::has_index(grid[static_cast<std::size_t>(row)], column);
+}
+
+#ifndef kuma_gen_without_mixed_sequence_adapters
+template<class C, class... I>
+constexpr decltype(auto) cpp_has_index(C&& sequence, I&&... indices) {
+    if constexpr (requires { std::forward<C>(sequence).has_index(std::forward<I>(indices)...); })
+        return std::forward<C>(sequence).has_index(std::forward<I>(indices)...);
+    else
+        return ::kuma_rt::has_index(sequence, std::forward<I>(indices)...);
+}
+#endif
 
 template<class C>
 decltype(auto) checked_index(C&& container, __int128 index) {
@@ -3310,6 +3248,14 @@ decltype(auto) checked_index(C&& container, __int128 index) {
     if (position < 0 || position >= length) error("index out of range");
     return std::forward<C>(container)[static_cast<std::size_t>(position)];
 }
+
+template<class C, class I> requires std::same_as<I, ::u128>
+decltype(auto) checked_index(C&& container, I index) {
+    const auto position = checked_vector_index(index, container.size(), false, "index out of range");
+    return std::forward<C>(container)[position];
+}
+
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class R>
 struct AtWrapReceiver {
     R&& source;
@@ -3332,6 +3278,7 @@ constexpr decltype(auto) at_wrap_receiver(R&& source) noexcept {
     else
         return std::forward<R>(source);  // Native member keeps its exact signature and return type.
 }
+#endif
 
 // Used only within a loop that holds the source alive.
 template<class C, bool PairRow = false>
@@ -3372,7 +3319,7 @@ decltype(auto) cpp_member_pairwise_view(R&& values) {
         return std::forward<R>(values).pairwise_view();
     }
 }
-#endif // kuma_gen_without_mixed_sequence_adapters
+#endif
 
 // Eager adapters preserve left-to-right snapshot semantics in the compiler.
 // Explicit element types materialize vector<bool> proxies and map const keys.
@@ -3388,7 +3335,7 @@ auto pairwise_copy(const C& values) {
     return result;
 }
 
-template<class C, CollectionInteger K>
+template<class C, SequenceWidth K>
     requires (is_vector<C>::value || std::same_as<C, std::string>)
 auto chunks_copy(const C& values, K width) {
     using Chunk = std::conditional_t<std::same_as<C, std::string>,
@@ -3397,7 +3344,7 @@ auto chunks_copy(const C& values, K width) {
     std::vector<Chunk> result;
     const auto n = values.size();
     if (n == 0) return result;
-    const auto k = std::cmp_greater_equal(width, n) ? n : static_cast<std::size_t>(width);
+    const auto k = static_cast<u128>(width) >= n ? n : static_cast<std::size_t>(width);
     result.reserve(n / k + (n % k != 0));
     for (std::size_t i = 0; i < n;) {
         const auto next = i + std::min(k, n - i);
@@ -3407,371 +3354,15 @@ auto chunks_copy(const C& values, K width) {
     return result;
 }
 
-template<class K>
-concept WindowsWidth = std::same_as<K, int> || std::same_as<K, long> || std::same_as<K, long long>
-    || std::same_as<K, unsigned int> || std::same_as<K, unsigned long> || std::same_as<K, unsigned long long>;
+#ifdef AC_HAS_ACL
+template<int Id>
+struct WindowModulus<DynamicModint<Id>> {
+    DynamicModint<Id> generation{};
 
-// One immutable snapshot for all windows. A row owns its share independently
-// of the outer view; iterators borrow their respective view or row.
-template<class C>
-class WindowsView {
-    std::shared_ptr<const C> values_;
-    unsigned long long width_ = 0;
-    std::optional<std::vector<std::size_t>> selected_;
-
-    WindowsView(std::shared_ptr<const C> values, unsigned long long width)
-        : values_(std::move(values)), width_(width), selected_(std::in_place) {}
-    std::size_t offset(std::size_t i) const { return selected_ ? (*selected_)[i] : i; }
-
-public:
-    class Row {
-        friend class WindowsView;
-        std::shared_ptr<const C> values_;
-        std::size_t first_;
-        std::size_t width_;
-        Row(const std::shared_ptr<const C>& values, std::size_t first, std::size_t width)
-            : values_(values), first_(first), width_(width) {}
-    public:
-        using value_type = typename C::value_type;
-        using kuma_window_source = C;
-        std::size_t size() const { return values_ ? width_ : 0; }
-        // A const std::vector<bool> returns bool rather than a proxy here.
-        typename C::const_reference operator[](std::size_t i) const & {
-            return (*values_)[first_ + i];
-        }
-        value_type operator[](std::size_t i) const && {
-            return (*values_)[first_ + i];
-        }
-        typename C::const_iterator begin() const & {
-            return values_ ? values_->cbegin() + first_ : typename C::const_iterator{};
-        }
-        auto begin() const && = delete;
-        typename C::const_iterator end() const & {
-            return values_ ? values_->cbegin() + first_ + width_ : typename C::const_iterator{};
-        }
-        auto end() const && = delete;
-
-        friend std::ostream& operator<<(std::ostream& out, const Row& row)
-            requires std::same_as<C, std::string> {
-            if (!row.values_) return out;
-            return out << std::string_view(*row.values_).substr(row.first_, row.width_);
-        }
-        // ac.hpp's native print uses ADL before its generic range formatter.
-        friend void write_item(std::ostream& out, const Row& row)
-            requires std::same_as<C, std::string> {
-            out << row;
-        }
-    };
-
-    using value_type = Row;
-
-    template<class R, WindowsWidth K>
-        requires std::same_as<std::remove_cvref_t<R>, C>
-    explicit WindowsView(R&& values, K width) {
-        if (width <= 0) error("windows: width must be positive");
-        width_ = static_cast<unsigned long long>(width);
-        if (std::cmp_greater(width, values.size())) return;
-        values_ = std::make_shared<const C>(std::forward<R>(values));
-    }
-
-    std::size_t size() const {
-        if (selected_) return selected_->size();
-        return values_ ? values_->size() - static_cast<std::size_t>(width_) + 1 : 0;
-    }
-    Row operator[](std::size_t i) const {
-        return Row(values_, offset(i), static_cast<std::size_t>(width_));
-    }
-
-    struct Iterator {
-        using value_type = Row;
-        using difference_type = std::ptrdiff_t;
-        using iterator_concept = std::input_iterator_tag;
-        const WindowsView* view;
-        std::size_t index;
-        Row operator*() const { return (*view)[index]; }
-        Iterator& operator++() { ++index; return *this; }
-        void operator++(int) { ++*this; }
-        bool operator==(std::default_sentinel_t) const { return index == view->size(); }
-    };
-    Iterator begin() const & { return {this, 0}; }
-    Iterator begin() const && = delete;
-    std::default_sentinel_t end() const { return {}; }
-
-    template<class F>
-    auto map(F&& callback) const {
-        using Out = std::remove_cvref_t<std::invoke_result_t<F&, const Row&>>;
-        std::vector<Out> result;
-        result.reserve(size());
-        for (const auto& row : *this) result.emplace_back(std::invoke(callback, row));
-        return result;
-    }
-
-    template<class F>
-    WindowsView filter(F&& callback) const {
-        WindowsView result(values_, width_);
-        for (std::size_t i = 0; i < size(); ++i) {
-            if (const auto row = (*this)[i]; std::invoke(callback, row))
-                result.selected_->push_back(offset(i));
-        }
-        return result;
-    }
-
-    template<class F, class Acc>
-    Acc reduce_rows(F callback, Acc initial) const {
-        using Result = std::invoke_result_t<F&, Acc&&, const Row&>;
-        static_assert(implicit_fold_assignment<Result, Acc>,
-                      "windows.reduce: callback result must match the seed type or widen implicitly");
-        if constexpr (implicit_fold_assignment<Result, Acc>)
-            for (const auto& row : *this)
-                initial = static_cast<Acc>(std::invoke(callback, std::move(initial), row));
-        return initial;
-    }
-
-    template<std::size_t Arity>
-    void validate_binding_count() const {
-        if (!std::cmp_equal(Arity, width_)) error("windows: width must match binding count");
-    }
-
-    template<std::size_t Arity, class F, class Acc>
-    Acc reduce_fields(F&& callback, Acc initial) const {
-        if (!std::cmp_equal(Arity, width_)) error("windows: width must match callback arity");
-        for (const auto& row : *this) {
-            [&]<std::size_t... I>(std::index_sequence<I...>) {
-                using Result = decltype(std::invoke(callback, std::move(initial), row[I]...));
-                static_assert(implicit_fold_assignment<Result, Acc>,
-                              "windows.reduce: callback result must match the seed type or widen implicitly");
-                if constexpr (implicit_fold_assignment<Result, Acc>)
-                    initial = static_cast<Acc>(std::invoke(callback, std::move(initial), row[I]...));
-            }(std::make_index_sequence<Arity>{});
-        }
-        return initial;
-    }
-
-    template<std::size_t Arity, bool Filter, class F>
-    auto row_fields(F&& callback) const {
-        if (!std::cmp_equal(Arity, width_)) error("windows: width must match callback arity");
-        auto expand = [&callback](const Row& row) {
-            return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return std::invoke(callback, row[I]...);
-            }(std::make_index_sequence<Arity>{});
-        };
-        if constexpr (Filter) return filter(expand);
-        else return map(expand);
-    }
+    void check() const { (void)generation.val(); }
+    void validate(const auto& values) const { validate_current_modints(values); }
 };
-
-template<class T> inline constexpr bool is_stock_windows_view = false;
-template<class C> inline constexpr bool is_stock_windows_view<WindowsView<C>> = true;
-
-template<std::size_t Arity, class R>
-decltype(auto) validate_window_binding_range(R&& range) {
-    if constexpr (is_stock_windows_view<std::remove_cvref_t<R>>)
-        range.template validate_binding_count<Arity>();
-    return std::forward<R>(range);
-}
-
-template<class Row>
-concept StockWindowRow = requires { typename Row::kuma_window_source; }
-    && std::same_as<Row, typename WindowsView<typename Row::kuma_window_source>::Row>;
-
-template<std::size_t Arity, class K>
-K checked_window_binding_width(K width) {
-    if (width <= 0) error("windows: width must be positive");
-    if (!std::cmp_equal(width, Arity)) error("windows: width must match binding count");
-    return width;
-}
-
-template<std::size_t Arity, class Row>
-void check_window_binding(const Row& row) {
-    if constexpr (StockWindowRow<Row>) {
-        if (row.size() != Arity) error("windows: width must match binding count");
-    }
-}
-
-template<std::size_t Arity, class Row>
-decltype(auto) window_binding_values(Row&& row) {
-    if constexpr (StockWindowRow<std::remove_cvref_t<Row>>) {
-        check_window_binding<Arity>(row);
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return std::tuple<std::remove_cvref_t<decltype(row[I])>...>{row[I]...};
-        }(std::make_index_sequence<Arity>{});
-    } else {
-        // Native rows keep normal C++ structured binding, including
-        // aggregate or tuple-like types that do not use std::get.
-        return std::forward<Row>(row);
-    }
-}
-
-template<std::size_t I, class Row>
-decltype(auto) window_binding_element(Row& row) {
-    if constexpr (StockWindowRow<std::remove_cvref_t<Row>>) return row[I];
-    else return std::get<I>(row);
-}
-
-template<class Item, class C>
-auto enumerate(const C& values, long long start) {
-    std::vector<std::tuple<long long, Item>> result;
-    auto it = std::begin(values);
-    const auto end = std::end(values);
-    long long index = start;
-    while (it != end) {
-        result.emplace_back(index, *it);
-        ++it;
-        if (it != end) {
-            if (index == std::numeric_limits<long long>::max()) error("enumerate index overflows i64");
-            ++index;
-        }
-    }
-    return result;
-}
-
-template<class Item, class... Cs>
-auto zip(bool strict, const Cs&... values) {
-    std::vector<Item> result;
-    auto iterators = std::tuple{std::begin(values)...};
-    auto ends = std::tuple{std::end(values)...};
-    [&]<std::size_t... I>(std::index_sequence<I...>) {
-        while (((std::get<I>(iterators) != std::get<I>(ends)) && ...)) {
-            result.emplace_back((*std::get<I>(iterators))...);
-            (++std::get<I>(iterators), ...);
-        }
-        if (strict && ((std::get<I>(iterators) != std::get<I>(ends)) || ...))
-            error("zip strict: input lengths differ");
-    }(std::index_sequence_for<Cs...>{});
-    return result;
-}
-
-// These views own snapshots; unlike eager adapters they do not allocate output rows.
-template<class Item, class C>
-struct EnumerateView {
-    using value_type = std::tuple<long long, Item>;
-    C values;
-    long long start;
-    struct Sentinel {};
-    struct Iterator {
-        using difference_type = std::ptrdiff_t;
-        decltype(std::declval<const C&>().begin()) it;
-        decltype(std::declval<const C&>().end()) end;
-        long long index;
-        bool index_overflow = false;
-        auto operator*() const {
-            // An enclosing zip may advance to a row it never reads.
-            if (index_overflow) error("enumerate index overflows i64");
-            return std::tuple<long long, decltype(*it)>{index, *it};
-        }
-        Iterator& operator++() {
-            ++it;
-            if (it != end) {
-                if (index == std::numeric_limits<long long>::max()) index_overflow = true;
-                else ++index;
-            }
-            return *this;
-        }
-        void operator++(int) { ++*this; }
-        bool operator!=(Sentinel) const { return it != end; }
-        bool operator==(Sentinel sentinel) const { return !operator!=(sentinel); }
-        friend bool operator==(Sentinel sentinel, const Iterator& it) { return it.operator==(sentinel); }
-        friend bool operator!=(Sentinel sentinel, const Iterator& it) { return it.operator!=(sentinel); }
-    };
-    Iterator begin() const { return {values.begin(), values.end(), start}; }
-    Sentinel end() const { return {}; }
-};
-
-template<class Item, class... Cs>
-struct ZipView {
-    using value_type = Item;
-    bool strict;
-    std::tuple<Cs...> values;
-    ZipView(bool check, Cs... inputs) : strict(check), values(std::move(inputs)...) {}
-    struct Sentinel {};
-    struct Iterator {
-        using difference_type = std::ptrdiff_t;
-        bool strict;
-        std::tuple<decltype(std::declval<const Cs&>().begin())...> iterators;
-        std::tuple<decltype(std::declval<const Cs&>().end())...> ends;
-        auto operator*() const {
-            return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return std::tuple<decltype(*std::get<I>(iterators))...>{(*std::get<I>(iterators))...};
-            }(std::index_sequence_for<Cs...>{});
-        }
-        Iterator& operator++() {
-            std::apply([](auto&... it) { (++it, ...); }, iterators);
-            return *this;
-        }
-        void operator++(int) { ++*this; }
-        bool operator!=(Sentinel) const {
-            return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                const bool all = ((std::get<I>(iterators) != std::get<I>(ends)) && ...);
-                if (!all && strict && ((std::get<I>(iterators) != std::get<I>(ends)) || ...))
-                    error("zip strict: input lengths differ");
-                return all;
-            }(std::index_sequence_for<Cs...>{});
-        }
-        bool operator==(Sentinel sentinel) const { return !operator!=(sentinel); }
-        friend bool operator==(Sentinel sentinel, const Iterator& it) { return it.operator==(sentinel); }
-        friend bool operator!=(Sentinel sentinel, const Iterator& it) { return it.operator!=(sentinel); }
-    };
-    Iterator begin() const {
-        return std::apply([&](const auto&... inputs) {
-            return Iterator{strict, std::tuple{inputs.begin()...}, std::tuple{inputs.end()...}};
-        }, values);
-    }
-    Sentinel end() const { return {}; }
-};
-
-template<class Item, class... Cs>
-struct ProductView {
-    using value_type = Item;
-    std::tuple<Cs...> inputs;
-
-    explicit ProductView(Cs... values) : inputs(std::move(values)...) {}
-
-    struct Sentinel {};
-    struct Iterator {
-        using difference_type = std::ptrdiff_t;
-        using Positions = std::tuple<decltype(std::begin(std::declval<const Cs&>()))...>;
-        using Ends = std::tuple<decltype(std::end(std::declval<const Cs&>()))...>;
-        Positions begins, current;
-        Ends ends;
-        bool done;
-
-        Item operator*() const {
-            return std::apply([](const auto&... position) { return Item{*position...}; }, current);
-        }
-
-        template<std::size_t N>
-        void advance() {
-            auto& position = std::get<N - 1>(current);
-            if (++position != std::get<N - 1>(ends)) return;
-            if constexpr (N > 1) {
-                position = std::get<N - 1>(begins);
-                advance<N - 1>();
-            } else {
-                done = true;
-            }
-        }
-
-        Iterator& operator++() {
-            if constexpr (sizeof...(Cs) == 0) done = true;
-            else advance<sizeof...(Cs)>();
-            return *this;
-        }
-        void operator++(int) { ++*this; }
-        bool operator==(Sentinel) const { return done; }
-    };
-
-    Iterator begin() const {
-        return std::apply([](const auto&... values) {
-            auto begins = std::tuple{std::begin(values)...};
-            auto ends = std::tuple{std::end(values)...};
-            const bool empty = [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return ((std::get<I>(begins) == std::get<I>(ends)) || ...);
-            }(std::index_sequence_for<Cs...>{});
-            return Iterator{begins, begins, std::move(ends), empty};
-        }, inputs);
-    }
-    Sentinel end() const { return {}; }
-};
+#endif
 
 template<class R, class... Args>
 class RecursiveSelf {
@@ -3807,171 +3398,344 @@ struct RecursiveBody {
 template<class R, class... Args>
 using Recursive = ::ac_detail::recursive_callable<RecursiveBody<R, Args...>>;
 
-template<class R, class... Args>
-using Memoized = ::ac_detail::memoized<RecursiveBody<R, Args...>, R(Args...)>;
+struct MemoKeyHash {
+    template<class T>
+    std::size_t operator()(const T& value) const {
+        if constexpr (std::same_as<T, ::i128> || std::same_as<T, ::u128>) {
+            const auto bits = static_cast<::u128>(value);
+            return ::ac_detail::memo_tuple_hash<>{}(std::tuple{
+                static_cast<std::uint64_t>(bits), static_cast<std::uint64_t>(bits >> 64)});
+        } else {
+            return std::hash<T>{}(value);
+        }
+    }
 
-// Exact metadata checks for eager adapters before an allocation-free reduction.
-// Wide arithmetic covers the entire signed-i64 range, including LL_MIN starts.
-template<class C> __int128 sequence_length(const C& values) { return values.size(); }
-inline __int128 sequence_length(const Range& values) {
-    const __int128 first = values.first, last = values.last, step = values.step;
-    if (step == 0) error("range step must not be zero");
-    const __int128 distance = step > 0 ? last - first : first - last;
-    if (distance <= 0) return 0;
-    const __int128 stride = step > 0 ? step : -step;
-    return (distance - 1) / stride + 1;
+    template<class T>
+    std::size_t operator()(const std::optional<T>& value) const {
+        return value ? (*this)(*value) + 0x9e3779b97f4a7c15ULL : 0;
+    }
+};
+
+template<class R, class... Args>
+using Memoized = ::ac_detail::memoized<RecursiveBody<R, Args...>, R(Args...), MemoKeyHash>;
+
+inline int checked_range_mex(const Range& values) {
+    if (sequence_length(values) >= std::numeric_limits<int>::max())
+        throw std::invalid_argument("mex: range is too large");
+    if (!values.contains(0)) return 0;
+    // For a contiguous range containing zero, mex is at most its length.
+    if (values.step == 1) return static_cast<int>(values.last);
+    if (values.step == -1) return static_cast<int>(values.first + 1);
+    return 1;
 }
 
-template<class Destination, class Source, class Project = std::identity>
-Destination sequence_range_copy(const Destination& destination, const Source& source,
-                                std::size_t limit, const char* bounds_error, Project project = {}) {
-    Destination copy(destination.get_allocator());
-    if constexpr (std::same_as<Source, Range> || requires { source.size(); }) {
-        const auto count = sequence_length(source);
-        if (count > limit) throw std::length_error(bounds_error);
-        if constexpr (requires { copy.reserve(std::size_t{}); })
-            copy.reserve(static_cast<std::size_t>(count));
-    }
-    for (const auto& item : source) {
-        if (copy.size() == limit) throw std::length_error(bounds_error);
-        decltype(auto) value = project(item);
-#ifdef AC_HAS_ACL
-        validate_current_modints(value);
-#endif
-        if constexpr (requires { copy.emplace_back(std::forward<decltype(value)>(value)); })
-            copy.emplace_back(std::forward<decltype(value)>(value));
-        else
-            copy.push_back(std::forward<decltype(value)>(value));
-    }
-    return copy;
+template<class C>
+__int128 acl_sequence_length(const C& values) {
+    return bounded_sequence_length(values, static_cast<__int128>(std::numeric_limits<int>::max()) + 1);
+}
+
+template<class R, class M>
+std::size_t checked_crt_size(const R& residues, const M& moduli) {
+    constexpr auto limit = static_cast<__int128>(std::numeric_limits<int>::max()) + 1;
+    const auto count = bounded_sequence_length(residues, limit);
+    if (count != bounded_sequence_length(moduli, limit))
+        throw std::invalid_argument("crt: arrays must have the same length");
+    if (count == limit)
+        throw std::length_error("crt: arrays are too long");
+    return static_cast<std::size_t>(count);
+}
+
+template<class Query, class V, class R, class L>
+void check_prefix_lis_lengths(const V& values, const R& rights, const L& limits) {
+    constexpr auto value_limit = static_cast<__int128>(std::numeric_limits<int>::max()) + 1;
+    if (bounded_sequence_length(values, value_limit) == value_limit)
+        throw std::length_error("prefix_lis_query: values are too long");
+    const auto capacity = std::min({std::vector<Query>{}.max_size(), std::vector<std::size_t>{}.max_size(),
+                                   std::vector<int>{}.max_size()});
+    const auto query_limit = static_cast<__int128>(capacity) + 1;
+    const auto count = bounded_sequence_length(rights, query_limit);
+    if (count != bounded_sequence_length(limits, query_limit))
+        throw std::invalid_argument("prefix_lis_query: rights and limits must have the same length");
+    if (count == query_limit)
+        throw std::length_error("prefix_lis_query: too many queries");
+}
+
+template<bool Max, class T, class R, class Key, class Validate = std::nullptr_t>
+requires CheckedExtremaProjection<Key, T, Validate>
+int projected_extreme_view_index(const R& values, Key&& key, Validate validate = nullptr) {
+    constexpr auto limit = static_cast<__int128>(std::numeric_limits<int>::max()) + 2;
+    const auto size = static_cast<std::size_t>(bounded_sequence_length(values, limit));
+    return projected_extreme_index<Max, T>(values, size, std::forward<Key>(key), validate);
+}
+
+template<class T, class R>
+std::vector<T> checked_prefix_sum_values(const R& values) {
+    std::vector<T> result;
+    const auto count = bounded_sequence_length(values, result.max_size());
+    if (count >= result.max_size())
+        throw std::length_error("prefix_sum: result exceeds max_size");
+    result.reserve(static_cast<std::size_t>(count) + 1);
+    result.emplace_back();
+    const auto append = [&](const auto& source) {
+        for (const auto& value : source)
+            result.push_back(checked_prefix_value<false, T>(result.back(), value));
+    };
+    if constexpr (requires { values.values_view(); }) append(values.values_view());
+    else append(values);
+    return result;
 }
 
 template<class T>
-void validate_ordered_range_value(const T& value) {
-    if constexpr (RecordOptional<T>::value) {
-        if (value) validate_ordered_range_value(*value);
-    } else if constexpr (is_tuple<T>::value) {
-        std::apply([](const auto&... fields) { (validate_ordered_range_value(fields), ...); }, value);
-    } else if constexpr (GeneratedRecord<T>) {
-        validate_ordered_range_value(value.kuma_gen_value_fields());
-    } else if constexpr (is_index_edit_sequence<T> || is_fixed_array<T>::value || is_associative<T>::value) {
-        if constexpr (!std::same_as<typename T::value_type, char>)
-            for (const auto& item : value) validate_ordered_range_value(item);
-    } else {
-        ::ac_detail::validate_ordered_finite(value);
-    }
+std::vector<T> checked_prefix_sum(const std::vector<T>& values) {
+    return checked_prefix_sum_values<T>(values);
 }
 
-template<class Adaptor, class Source>
-void adaptor_push_range(Adaptor& target, const Source& source) {
-    using Item = typename Adaptor::value_type;
-    constexpr bool heap = requires { typename Adaptor::value_compare; };
-    const std::vector<Item> empty;
-    auto limit = empty.max_size();
-    if constexpr (requires { typename Adaptor::container_type; }) {
-        if constexpr (heap && std::same_as<typename Adaptor::container_type, std::vector<Item>>)
-            limit -= target.size();
-    }
-    const auto check = [](const auto& value) -> decltype(auto) {
-        if constexpr (heap && !std::same_as<std::remove_cvref_t<decltype(value)>, Item>) {
-            Item converted(value);
-            validate_ordered_range_value(converted);
-            return converted;
-        } else {
-            if constexpr (heap) validate_ordered_range_value(value);
-            return value;
+template<class T, bool CheckValues, bool CheckInitial, class R, class A, class F>
+std::vector<A> prefix_scan_sequence(const R& values, A initial, F&& op) {
+    const auto count = bounded_sequence_length(values, std::vector<A>{}.max_size());
+    if (count >= std::vector<A>{}.max_size())
+        throw std::length_error("prefix_scan: result exceeds max_size");
+    const auto size = static_cast<std::size_t>(count);
+    if constexpr (requires { values.values_view(); })
+        return checked_prefix_scan_range<T, CheckValues, CheckInitial>(
+            values.values_view(), size, initial, std::forward<F>(op));
+    else
+        return checked_prefix_scan_range<T, CheckValues, CheckInitial>(values, size, initial, std::forward<F>(op));
+}
+
+template<class Input, class Offsets>
+std::vector<int> checked_lcp_offsets(const Input& input, const Offsets& offsets, const char* operation) {
+    const auto size = acl_sequence_length(input);
+    if (size >= std::numeric_limits<int>::max())
+        throw std::length_error(std::string(operation) + ": input too large");
+    if (sequence_length(offsets) != size)
+        throw std::invalid_argument(std::string(operation) + ": suffix array size differs from input length");
+
+    std::vector<int> result;
+    result.reserve(static_cast<std::size_t>(size));
+    const auto append = [&](const auto& values) {
+        for (const auto offset : values) {
+            if (offset < 0 || static_cast<u128>(offset) >= static_cast<u128>(size))
+                throw std::invalid_argument(std::string(operation) + ": suffix array must be a permutation of input offsets");
+            result.push_back(static_cast<int>(offset));
         }
     };
-    auto entries = sequence_range_copy(empty, source, limit, "push_range: result exceeds max_size", check);
-    if (entries.empty()) return;
-    const auto input = std::ranges::subrange(std::make_move_iterator(entries.begin()),
-                                             std::make_move_iterator(entries.end()));
-    if constexpr (requires { target.push_range(input); }) {
-        target.push_range(input);
-    } else {
-        for (auto&& value : entries) target.push(std::move(value));
+    if constexpr (requires { offsets.values_view(); }) append(offsets.values_view());
+    else append(offsets);
+    return result;
+}
+
+template<class T, class R>
+decltype(auto) sequence_as_vector(const R& values, __int128 count) {
+    if constexpr (std::same_as<R, std::vector<T>>) return (values);
+    else if constexpr (requires { values.snapshot(); }) return values.snapshot();
+    else {
+        std::vector<T> result;
+        result.reserve(static_cast<std::size_t>(count));
+        for (const auto& value : values) result.emplace_back(value);
+        return result;
     }
 }
 
-template<class Target, class Source, class CheckKey>
-void associative_insert_range(Target& target, const Source& source, CheckKey check_key) {
-    using Key = typename Target::key_type;
-    const auto own = [&](const auto& item) {
-        if constexpr (requires { typename Target::mapped_type; }) {
-            using Row = std::remove_cvref_t<decltype(item)>;
-            static_assert(requires {
-                requires is_tuple<Row>::value;
-                requires std::tuple_size<Row>::value == 2;
-            }, "insert_range: dictionary rows must be pairs or two-element tuples");
-            Key key(std::get<0>(item));
-            check_key(key);
-            return std::pair<Key, typename Target::mapped_type>(std::move(key), std::get<1>(item));
-        } else {
-            Key key(item);
-            check_key(key);
-            return key;
+template<std::size_t Limit, class T, class Left = T, class Right = T, class A, class B, class Multiply>
+std::vector<T> convolve_sequences(const A& left, const B& right, Multiply multiply, const char* length_error) {
+    const auto n = sequence_length(left), m = sequence_length(right);
+    if (n == 0 || m == 0) return {};
+    if (n + m - 1 > Limit) throw std::length_error(length_error);
+    return multiply(sequence_as_vector<Left>(left, n), sequence_as_vector<Right>(right, m));
+}
+
+enum class RangeExtrema { Min, Max, MinMax, Span };
+
+template<RangeExtrema Kind>
+auto range_extrema(const Range& values) {
+    using Result = std::conditional_t<Kind == RangeExtrema::MinMax,
+                                      std::pair<long long, long long>, long long>;
+    const __int128 count = sequence_length(values);
+    if (count == 0) return std::optional<Result>{};
+    const auto tail = static_cast<long long>(
+        static_cast<__int128>(values.first) + (count - 1) * values.step);
+    const auto [low, high] = std::minmax(values.first, tail);
+    if constexpr (Kind == RangeExtrema::Min) return std::optional<Result>{low};
+    if constexpr (Kind == RangeExtrema::Max) return std::optional<Result>{high};
+    if constexpr (Kind == RangeExtrema::MinMax) return std::optional<Result>{std::in_place, low, high};
+    if constexpr (Kind == RangeExtrema::Span)
+        return std::optional<Result>{::ac_detail::checked_ll(static_cast<__int128>(high) - low, "range_span")};
+}
+
+template<class R>
+std::optional<long long> checked_range_span(const R& values) {
+    const auto limits = ::range_minmax(values);
+    if (!limits) return std::nullopt;
+    const auto& [low, high] = *limits;
+    // The ordered difference fits in u128 even across the full signed i128 range.
+    const auto width = static_cast<::u128>(high) - static_cast<::u128>(low);
+    if (width > static_cast<::u128>(std::numeric_limits<long long>::max()))
+        throw std::overflow_error("range_span: result does not fit in long long");
+    return static_cast<long long>(width);
+}
+
+template<class T, class Count>
+requires ((std::integral<Count> || std::same_as<Count, i128> || std::same_as<Count, u128>)
+          && !std::same_as<Count, bool>)
+std::vector<T> checked_run_length_decode(const std::vector<std::pair<T, Count>>& encoded) {
+    std::vector<T> result;
+    const auto limit = result.max_size();
+    std::size_t total = 0;
+    for (const auto& item : encoded) {
+        const auto count = item.second;
+        if constexpr (std::numeric_limits<Count>::is_signed) {
+            if (count < 0) throw std::invalid_argument("run_length_decode: negative count");
         }
+        if constexpr (std::numeric_limits<Count>::digits > std::numeric_limits<int>::digits) {
+            if (count > static_cast<Count>(std::numeric_limits<int>::max()))
+                throw std::out_of_range("run_length_decode: count exceeds i32");
+        }
+        const auto length = static_cast<std::size_t>(count);
+        if (length > limit - total) throw std::length_error("run_length_decode: output too large");
+        total += length;
+    }
+
+    result.reserve(total);
+    for (const auto& [value, count] : encoded)
+        result.insert(result.end(), static_cast<std::size_t>(count), value);
+    return result;
+}
+
+inline long long checked_range_axis_sum(const Range& values) {
+    const __int128 count = sequence_length(values);
+    if (count == 0) return 0;
+    const __int128 first = values.first, step = values.step;
+    const auto prefix_sum = [&](const __int128 length) {
+        const __int128 endpoints = first + (first + (length - 1) * step);
+        // One factor is even. Divide before multiplication so the signed-wide
+        // intermediate fits even for a range spanning the entire i64 domain.
+        return length % 2 == 0 ? (length / 2) * endpoints : length * (endpoints / 2);
     };
-    const std::vector<decltype(own(*std::begin(source)))> empty;
-    auto entries = sequence_range_copy(empty, source, empty.max_size(),
-                                       "insert_range: source exceeds max_size", own);
-    for (auto&& entry : entries) {
-        if constexpr (requires { target.try_emplace(std::move(entry.first), std::move(entry.second)); })
-            target.try_emplace(std::move(entry.first), std::move(entry.second));
-        else
-            target.emplace(std::move(entry));
+    const auto check = [](const __int128 value) {
+        if (value < std::numeric_limits<long long>::min() || value > std::numeric_limits<long long>::max())
+            throw std::overflow_error("axis_sum: intermediate value does not fit the element type");
+        return static_cast<long long>(value);
+    };
+    // Prefix sums are monotone on either side of the terms' sign change.
+    if ((step > 0 && first < 0) || (step < 0 && first > 0)) {
+        const __int128 stride = step > 0 ? step : -step;
+        const __int128 magnitude = first > 0 ? first : -first;
+        const __int128 turning = (magnitude - 1) / stride + 1;
+        if (turning < count) (void)check(prefix_sum(turning));
     }
+    return check(prefix_sum(count));
 }
 
-template<class Target, class Source>
-void associative_insert_range(Target& target, const Source& source) {
-    associative_insert_range(target, source, [](const auto& key) { validate_ordered_range_value(key); });
+template<RangeExtrema Kind>
+long long checked_range_axis_extreme(const Range& values) {
+    const auto result = range_extrema<Kind>(values);
+    if (!result) throw std::invalid_argument("axis_min/axis_max: reduced axis must be non-empty");
+    return *result;
 }
 
-template<class Destination, class Source>
-void sequence_assign_range(Destination& destination, const Source& source) {
-    auto replacement = sequence_range_copy(destination, source, destination.max_size(),
-                                           "assign_range: result exceeds max_size");
-    destination.swap(replacement);
+inline Range bounded_multiple_divisors(long long limit, const Range& values) {
+    if (limit <= 0) return range(0);
+    const __int128 count = sequence_length(values);
+    if (count == 0) return range(0);
+    const __int128 first = values.first, step = values.step;
+    const __int128 tail = first + (count - 1) * step;
+    const __int128 minimum = std::min(first, tail);
+    if (minimum <= 0)
+        throw std::invalid_argument("count_multiples_union: divisors must be positive");
+    if (minimum > limit) return range(0);
+    const __int128 stride = step > 0 ? step : -step;
+    const auto end = static_cast<long long>(minimum - 1);
+    if (stride % minimum == 0) return range(static_cast<long long>(minimum), end, -1);
+
+    // The raw count sorts the divisors. A descending range can include
+    // LLONG_MAX while keeping its exclusive endpoint representable.
+    const __int128 last_index = std::min(count - 1, (limit - minimum) / stride);
+    const auto maximum = static_cast<long long>(minimum + last_index * stride);
+    return range(maximum, end, static_cast<long long>(-stride));
 }
 
-template<class Destination, class Index, class Source>
-void sequence_insert_range(Destination& destination, Index index, const Source& source,
-                           const char* bounds_error) {
-    const auto size = destination.size();
-    const auto offset = checked_vector_index(index, size, true, "insert_range: index out of range");
-    auto copy = sequence_range_copy(destination, source, destination.max_size() - size, bounds_error);
-    if (copy.empty()) return;
-    if constexpr (requires { destination.insert(offset, copy); }) {
-        destination.insert(offset, copy);
-    } else {
-        const auto where = offset == size ? destination.end() : sequence_index_iterator(destination, offset, true);
-        if constexpr (requires { destination.splice(where, copy); }) {
-            destination.splice(where, copy);
-        } else {
-            destination.insert(where, std::make_move_iterator(copy.begin()), std::make_move_iterator(copy.end()));
-        }
+inline long long range_inversion_count(const Range& values) {
+    const auto count = static_cast<::u128>(sequence_length(values));
+    if (values.step > 0 || count < 2) return 0;
+    // A signed-i64 range has at most 2^64-1 elements, so the product fits u128.
+    const auto pairs = count * (count - 1) / 2;
+    return ::ac_detail::checked_ll(static_cast<::i128>(pairs), "inversion_count");
+}
+
+inline int range_lis_length(const Range& values, bool = true) {
+    const auto count = sequence_length(values);
+    return ::ac_detail::checked_range_index(values.step < 0 && count > 0 ? 1 : count);
+}
+
+template<bool AllMembers>
+std::vector<int> range_lis_indices(const Range& values, bool = true) {
+    const auto count = sequence_length(values);
+    if (count == 0) return {};
+    if constexpr (!AllMembers) {
+        if (values.step < 0) return {::ac_detail::checked_range_index(count - 1)};
     }
+    std::vector<int> result(::ac_detail::checked_range_index(count));
+    std::iota(result.begin(), result.end(), 0);
+    return result;
 }
 
-template<class Traits, class Allocator, class Left, class Right, class Source>
-void sequence_replace_with_range(std::basic_string<char, Traits, Allocator>& text,
-                                 Left left, Right right, const Source& source) {
-    const auto size = text.size();
-    constexpr auto bounds_error = "replace_with_range: index out of range";
-    const auto first = checked_vector_index(left, size, true, bounds_error);
-    const auto last = checked_vector_index(right, size, true, bounds_error);
-    if (last < first) throw std::out_of_range("replace_with_range: endpoints are reversed");
-    const auto removed = last - first;
-    const auto limit = text.max_size() - (size - removed);
-    const auto replacement = sequence_range_copy(text, source, limit, "replace_with_range: result exceeds max_size");
-    text.replace(first, removed, replacement);
+template<bool Minimum, class Width>
+std::vector<long long> range_sliding_window(const Range& values, Width width) {
+    const auto count = sequence_length(values);
+    if (width <= 0 || static_cast<u128>(width) > static_cast<u128>(count)) return {};
+    const auto span = static_cast<i128>(width);
+    const int windows = ::ac_detail::checked_range_index(count - span + 1);
+    const bool use_last = Minimum == (values.step < 0);
+    ::i128 value = values.first;
+    if (use_last) value += (span - 1) * values.step;
+    std::vector<long long> result(windows);
+    for (auto& item : result) {
+        item = static_cast<long long>(value);
+        value += values.step;
+    }
+    return result;
+}
+
+template<bool Greater>
+std::vector<int> range_next_indices(const Range& values) {
+    const int count = ::ac_detail::checked_range_index(sequence_length(values));
+    std::vector<int> result(count, count);
+    if (count > 1 && Greater == (values.step > 0))
+        std::iota(result.begin(), result.end() - 1, 1);
+    return result;
 }
 
 template<class C>
 decltype(auto) sequence_algorithm_range(const C& input) {
     if constexpr (std::same_as<C, Range>) return forward_values<long long>(input);
     else return (input);
+}
+
+template<class R, class Count, class T, class Pred = std::ranges::equal_to, class Proj = std::identity>
+int sequence_search_n_idx(const R& values, Count count, const T& target, Pred pred = {}, Proj project = {}) {
+    if (count <= 0) return 0;
+    const auto needed = static_cast<u128>(count);
+    auto&& input = sequence_algorithm_range(values);
+    using Difference = std::ranges::range_difference_t<decltype(input)>;
+    if (needed <= static_cast<u128>(std::numeric_limits<Difference>::max()))
+        return ::search_n_idx(input, static_cast<Difference>(count), target, std::move(pred), std::move(project));
+
+    if constexpr (std::same_as<R, Range> || requires { values.size(); }) {
+        const auto size = static_cast<u128>(sequence_length(values));
+        if (needed > size) return ::ac_detail::checked_range_index(size);
+    }
+    // Iterator differences can be narrower than the requested run.
+    u128 position = 0, matched = 0;
+    for (auto&& item : input) {
+        ++position;
+        if (std::invoke(pred, std::invoke(project, item), target)) {
+            if (++matched == needed) return ::ac_detail::checked_range_index(position - matched);
+        } else {
+            matched = 0;
+        }
+    }
+    return ::ac_detail::checked_range_index(position);
 }
 
 template<class C, class View, class Compare, class Projection>
@@ -4061,19 +3825,109 @@ std::vector<T> sequence_set_operation(const R& values, const S& other, Compare c
     return result;
 }
 
-template<class R, class Validate, class Compare, class Projection = std::identity>
-void sequence_inplace_merge(R& values, long long index, Validate validate,
+#ifndef kuma_gen_without_sequence_reorder
+template<class R, class Index, class Start, class End, class Validate, class Compare, class Projection = std::identity>
+void sequence_inplace_merge(R& values, Index index, Start start, End end, Validate&& validate,
                             Compare compare, Projection key = {}) {
-    const auto offset = checked_vector_index(index, values.size(), true, "inplace_merge: middle out of range");
-    const auto first = std::begin(values);
-    const auto last = std::end(values);
-    const auto middle = std::next(first, static_cast<std::iter_difference_t<decltype(std::begin(values))>>(offset));
-    if constexpr (!std::same_as<Validate, std::nullptr_t>)
-        for (const auto& value : values) validate(value);
+    const auto size = values.size();
+    const auto left = checked_vector_index(start, size, true, "inplace_merge: start out of range");
+    const auto split = checked_vector_index(index, size, true, "inplace_merge: middle out of range");
+    const auto right = checked_vector_index(end, size, true, "inplace_merge: end out of range");
+    if (left > split || split > right)
+        throw std::invalid_argument("inplace_merge: expected start <= middle <= end");
+    using Difference = std::iter_difference_t<decltype(std::begin(values))>;
+    const auto first = std::next(std::begin(values), static_cast<Difference>(left));
+    const auto middle = std::next(first, static_cast<Difference>(split - left));
+    const auto last = std::next(middle, static_cast<Difference>(right - split));
+    if constexpr (!std::same_as<std::remove_cvref_t<Validate>, std::nullptr_t>)
+        for (auto it = first; it != last; ++it) validate(*it);
     if (!std::ranges::is_sorted(first, middle, std::ref(compare), std::ref(key))
             || !std::ranges::is_sorted(middle, last, std::ref(compare), std::ref(key)))
         throw std::invalid_argument("inplace_merge: both parts must be sorted");
-    ::inplace_merge(values, middle, std::ref(compare), std::ref(key));
+    std::ranges::inplace_merge(first, middle, last, std::ref(compare), std::ref(key));
+}
+
+template<class R, class Index, class Validate, class Compare, class Projection = std::identity>
+void sequence_inplace_merge(R& values, Index index, Validate validate,
+                            Compare compare, Projection key = {}) {
+    sequence_inplace_merge(values, index, 0, values.size(), validate,
+                           std::ref(compare), std::ref(key));
+}
+
+template<class R, class Start, class End>
+auto checked_reorder_interval(R& values, Start start, End end,
+                              const char* start_error, const char* end_error, const char* order_error) {
+    const auto size = values.size();
+    const auto left = checked_vector_index(start, size, true, start_error);
+    const auto right = checked_vector_index(end, size, true, end_error);
+    if (left > right) throw std::invalid_argument(order_error);
+    const auto begin = std::begin(values);
+    using Difference = std::iter_difference_t<decltype(begin)>;
+    const auto first = std::next(begin, static_cast<Difference>(left));
+    return std::ranges::subrange(first, std::next(first, static_cast<Difference>(right - left)));
+}
+
+template<class R, class Start, class End>
+auto checked_heap_interval(R& values, Start start, End end) {
+    return checked_reorder_interval(values, start, end, "heap: start out of range",
+                                    "heap: end out of range", "heap: start exceeds end");
+}
+
+template<class Start, class End>
+Range checked_search_interval(const Range& values, Start start, End end) {
+    const auto length = sequence_length(values);
+    if (static_cast<u128>(length) > std::numeric_limits<std::size_t>::max())
+        throw std::length_error("search interval: input size exceeds size_t");
+    const auto size = static_cast<std::size_t>(length);
+    const auto left = checked_vector_index(start, size, true, "search interval: start out of range");
+    auto right = size;
+    if constexpr (!std::same_as<End, std::nullopt_t>)
+        right = checked_vector_index(end, size, true, "search interval: end out of range");
+    if (left > right) throw std::invalid_argument("search interval: start exceeds end");
+    if (left == right) return {0, 0, values.step};
+    const auto value_at = [&](std::size_t index) {
+        return static_cast<long long>(static_cast<::i128>(values.first) + static_cast<::i128>(index) * values.step);
+    };
+    return {value_at(left), right == size ? values.last : value_at(right), values.step};
+}
+
+template<class R, class Start, class End>
+auto checked_search_interval(const R& values, Start start, End end) {
+    auto first = std::begin(values);
+    const auto sentinel = std::end(values);
+    using Difference = std::iter_difference_t<decltype(first)>;
+    const auto limit = static_cast<std::size_t>(std::numeric_limits<Difference>::max());
+    const auto left = checked_vector_index(start, limit, true, "search interval: start out of range");
+    if (std::ranges::advance(first, static_cast<Difference>(left), sentinel) != 0)
+        throw std::out_of_range("search interval: start out of range");
+    if constexpr (std::same_as<End, std::nullopt_t>) {
+        return std::ranges::subrange(first, sentinel);
+    } else {
+        const auto right = checked_vector_index(end, limit, true, "search interval: end out of range");
+        if (left > right) throw std::invalid_argument("search interval: start exceeds end");
+        auto last = first;
+        if (std::ranges::advance(last, static_cast<Difference>(right - left), sentinel) != 0)
+            throw std::out_of_range("search interval: end out of range");
+        return std::ranges::subrange(first, last);
+    }
+}
+
+template<bool Next, class R, class Start, class End, class Validate, class Compare, class Projection = std::identity>
+bool sequence_permutation(R& values, Start start, End end, Validate validate,
+                          Compare compare, Projection project = {}) {
+    const auto interval = checked_reorder_interval(values, start, end, "permutation: start out of range",
+                                                  "permutation: end out of range", "permutation: start exceeds end");
+    if constexpr (!std::same_as<Validate, std::nullptr_t>)
+        for (const auto& value : interval) validate(value);
+    if constexpr (Next) return ::next_permutation(interval, std::ref(compare), std::ref(project)).found;
+    else return ::prev_permutation(interval, std::ref(compare), std::ref(project)).found;
+}
+
+template<class R, class Validate, class Compare, class Projection = std::identity>
+void sequence_make_heap(R& values, Validate validate, Compare compare, Projection project = {}) {
+    if constexpr (!std::same_as<Validate, std::nullptr_t>)
+        for (const auto& value : values) validate(value);
+    ::make_heap(values, std::ref(compare), std::ref(project));
 }
 
 template<class R, class Validate, class Compare, class Projection = std::identity>
@@ -4134,44 +3988,79 @@ void sequence_update_heap(R& values, Validate validate, Compare compare, Project
     }
 }
 
-template<bool Nth, class R, class Validate, class Compare, class Projection = std::identity>
-void sequence_select(R& values, long long position, Validate validate,
-                     Compare compare, Projection project = {}) {
-    const auto offset = checked_vector_index(position, values.size(), true,
+template<bool Nth, class R, class Index, class Start, class End, class Validate, class Compare,
+         class Projection = std::identity>
+void sequence_select(R& values, Index position, Start start, End end,
+                     Validate&& validate, Compare compare, Projection project = {}) {
+    const auto size = values.size();
+    const auto left = checked_vector_index(start, size, true,
+        Nth ? "nth_element: start out of range" : "partial_sort: start out of range");
+    const auto right = checked_vector_index(end, size, true,
+        Nth ? "nth_element: end out of range" : "partial_sort: end out of range");
+    if (left > right)
+        throw std::invalid_argument(Nth ? "nth_element: start exceeds end" : "partial_sort: start exceeds end");
+    const auto offset = checked_vector_index(position, Nth ? right : right - left, true,
         Nth ? "nth_element: index out of range" : "partial_sort: count out of range");
-    if (Nth ? offset == values.size() : offset == 0) return;
-    if constexpr (!std::same_as<Validate, std::nullptr_t>)
-        for (const auto& value : values) validate(value);
-    const auto first = std::begin(values);
-    const auto middle = first + static_cast<std::iter_difference_t<decltype(first)>>(offset);
-    if constexpr (Nth) ::nth_element(values, middle, std::ref(compare), std::ref(project));
-    else ::partial_sort(values, middle, std::ref(compare), std::ref(project));
+    if constexpr (Nth)
+        if (offset < left) throw std::out_of_range("nth_element: index out of range");
+    if (Nth ? offset == right : offset == 0) return;
+
+    const auto begin = std::begin(values);
+    using Difference = std::iter_difference_t<decltype(begin)>;
+    const auto first = begin + static_cast<Difference>(left);
+    const auto middle = begin + static_cast<Difference>(Nth ? offset : left + offset);
+    const auto last = begin + static_cast<Difference>(right);
+    if constexpr (!std::same_as<std::remove_cvref_t<Validate>, std::nullptr_t>)
+        for (auto it = first; it != last; ++it) validate(*it);
+    if constexpr (Nth) std::ranges::nth_element(first, middle, last, std::ref(compare), std::ref(project));
+    else std::ranges::partial_sort(first, middle, last, std::ref(compare), std::ref(project));
 }
 
-template<class T, class R, class Validate, class Compare, class Projection = std::identity>
-std::vector<T> sequence_partial_sort_copy(const R& values, long long count, Validate validate,
-                                          Compare compare, Projection project = {}) {
+template<bool Nth, class R, class Index, class Validate, class Compare, class Projection = std::identity>
+void sequence_select(R& values, Index position, Validate validate,
+                     Compare compare, Projection project = {}) {
+    sequence_select<Nth>(values, position, 0, values.size(), validate,
+                         std::ref(compare), std::ref(project));
+}
+
+template<class T, class R, class Count, class Validate, class Compare, class Projection = std::identity,
+         class OutputProjection = std::nullptr_t>
+std::vector<T> sequence_partial_sort_copy(const R& values, Count count, Validate validate,
+                                          Compare compare, Projection project = {}, OutputProjection output_project = {}) {
     if (count < 0) throw std::invalid_argument("partial_sort_copy: count must be nonnegative");
     if (count == 0) return {};
     if constexpr (requires { values.snapshot(); }) {
-        return sequence_partial_sort_copy<T>(values.snapshot(), count, validate, compare, project);
+        return sequence_partial_sort_copy<T>(values.snapshot(), count, validate, compare, project, output_project);
     } else {
+        auto& project_output = [&]() -> auto& {
+            if constexpr (std::same_as<OutputProjection, std::nullptr_t>) return project;
+            else return output_project;
+        }();
         std::vector<T> result;
         for (const auto& value : values) {
             if constexpr (!std::same_as<Validate, std::nullptr_t>) validate(value);
-            if (std::cmp_less(result.size(), count)) {
+            if (static_cast<u128>(result.size()) < static_cast<u128>(count)) {
                 result.emplace_back(value);
-                std::ranges::push_heap(result, std::ref(compare), std::ref(project));
-            } else if (std::invoke(compare, std::invoke(project, value), std::invoke(project, result.front()))) {
-                std::ranges::pop_heap(result, std::ref(compare), std::ref(project));
-                result.back() = value;
-                std::ranges::push_heap(result, std::ref(compare), std::ref(project));
+                std::ranges::push_heap(result, std::ref(compare), std::ref(project_output));
+            } else {
+                const bool replace = [&] {
+                    auto&& input_key = std::invoke(project, value);
+                    auto&& output_key = std::invoke(project_output, result.front());
+                    return std::invoke(compare, std::forward<decltype(input_key)>(input_key),
+                                       std::forward<decltype(output_key)>(output_key));
+                }();
+                if (replace) {
+                    std::ranges::pop_heap(result, std::ref(compare), std::ref(project_output));
+                    result.back() = value;
+                    std::ranges::push_heap(result, std::ref(compare), std::ref(project_output));
+                }
             }
         }
-        std::ranges::sort_heap(result, std::ref(compare), std::ref(project));
+        std::ranges::sort_heap(result, std::ref(compare), std::ref(project_output));
         return result;
     }
 }
+#endif
 
 template<bool Stable, class R, class Pred, class Proj = std::identity>
 long long sequence_partition(R& values, Pred pred, Proj project = {}) {
@@ -4182,6 +4071,17 @@ long long sequence_partition(R& values, Pred pred, Proj project = {}) {
     return static_cast<long long>(std::ranges::distance(std::begin(values), tail.begin()));
 }
 
+#ifndef kuma_gen_without_sequence_reorder
+template<bool Stable, class R, class Start, class End, class Validate, class Pred, class Proj = std::identity>
+long long sequence_partition(R& values, Start start, End end, Validate validate, Pred pred, Proj project = {}) {
+    auto interval = checked_reorder_interval(values, start, end, "partition: start out of range",
+                                              "partition: end out of range", "partition: start exceeds end");
+    if constexpr (!std::same_as<Validate, std::nullptr_t>) validate(interval);
+    const auto boundary = sequence_partition<Stable>(interval, std::move(pred), std::move(project));
+    return ::ac_detail::checked_ll(static_cast<::i128>(start) + boundary, "partition");
+}
+#endif
+
 template<class T, class R, class Pred, class Proj = std::identity>
 std::pair<std::vector<T>, std::vector<T>> sequence_partition_copy(const R& values, Pred pred, Proj project = {}) {
     std::pair<std::vector<T>, std::vector<T>> parts;
@@ -4190,34 +4090,133 @@ std::pair<std::vector<T>, std::vector<T>> sequence_partition_copy(const R& value
     return parts;
 }
 
-template<class R>
-long long sequence_rotate(R& values, long long index) {
+#ifndef kuma_gen_without_sequence_reorder
+template<class R, class Index>
+long long sequence_rotate(R& values, Index index) {
     const auto size = values.size();
     const auto offset = checked_vector_index(index, size, true, "rotate: middle out of range");
     const auto first = std::begin(values);
-    const auto middle = std::next(first, static_cast<std::iter_difference_t<decltype(first)>>(offset));
+    using Difference = std::iter_difference_t<decltype(first)>;
+    if (static_cast<u128>(offset) > static_cast<u128>(std::numeric_limits<Difference>::max()))
+        throw std::out_of_range("rotate: middle out of range");
+    const auto boundary = ::ac_detail::checked_ll(size - offset, "rotate");
+    const auto middle = std::next(first, static_cast<Difference>(offset));
     ::rotate(values, middle);
-    return static_cast<long long>(size - offset);
+    return boundary;
 }
 
-template<class T, class R>
-std::vector<T> sequence_rotate_copy(const R& values, long long index) {
+template<class R, class Index, class Start, class End>
+long long sequence_rotate(R& values, Index index, Start start, End end) {
+    const auto size = values.size();
+    const auto left = checked_vector_index(start, size, true, "rotate: start out of range");
+    const auto split = checked_vector_index(index, size, true, "rotate: middle out of range");
+    const auto right = checked_vector_index(end, size, true, "rotate: end out of range");
+    if (left > split || split > right)
+        throw std::invalid_argument("rotate: expected start <= middle <= end");
+    const auto boundary = ::ac_detail::checked_ll(left + (right - split), "rotate");
+    const auto begin = std::begin(values);
+    using Difference = std::iter_difference_t<decltype(begin)>;
+    if (static_cast<u128>(right) > static_cast<u128>(std::numeric_limits<Difference>::max()))
+        throw std::out_of_range("rotate: end out of range");
+    const auto first = std::next(begin, static_cast<Difference>(left));
+    const auto middle = std::next(first, static_cast<Difference>(split - left));
+    const auto last = std::next(middle, static_cast<Difference>(right - split));
+    std::ranges::rotate(first, middle, last);
+    return boundary;
+}
+
+template<class T, class R, class Index>
+std::vector<T> sequence_rotate_copy(const R& values, Index index) {
     if (index < 0) throw std::out_of_range("rotate_copy: middle out of range");
+    const auto offset = static_cast<u128>(index);
     std::vector<T> result;
     if constexpr (std::same_as<R, Range> || requires { values.size(); }) {
         const auto size = sequence_length(values);
-        if (index > size) throw std::out_of_range("rotate_copy: middle out of range");
+        if (offset > static_cast<u128>(size)) throw std::out_of_range("rotate_copy: middle out of range");
         if (size > result.max_size()) throw std::length_error("rotate_copy: result exceeds max_size");
         result.reserve(static_cast<std::size_t>(size));
     }
     auto&& input = sequence_algorithm_range(values);
     auto middle = std::begin(input);
     using Difference = std::iter_difference_t<decltype(middle)>;
-    if (!std::in_range<Difference>(index)
-            || std::ranges::advance(middle, static_cast<Difference>(index), std::end(input)) != 0)
+    if (offset > static_cast<u128>(std::numeric_limits<Difference>::max())
+            || std::ranges::advance(middle, static_cast<Difference>(offset), std::end(input)) != 0)
         throw std::out_of_range("rotate_copy: middle out of range");
     ::rotate_copy(input, middle, std::back_inserter(result));
     return result;
+}
+
+template<bool Reverse, class T, class R, class Index, class Start, class End>
+std::vector<T> sequence_reorder_interval_copy(const R& values, Index index, Start start, End end, std::size_t capacity) {
+    const char* start_error = Reverse ? "reverse_copy: start out of range" : "rotate_copy: start out of range";
+    const char* end_error = Reverse ? "reverse_copy: end out of range" : "rotate_copy: end out of range";
+    constexpr bool sized = std::same_as<R, Range> || requires { values.size(); };
+    auto limit = std::numeric_limits<std::size_t>::max();
+    if constexpr (sized) {
+        const auto size = sequence_length(values);
+        if (static_cast<u128>(size) > limit)
+            throw std::length_error(Reverse ? "reverse_copy: input size exceeds size_t"
+                                            : "rotate_copy: input size exceeds size_t");
+        limit = static_cast<std::size_t>(size);
+    }
+    const auto left = checked_vector_index(start, limit, true, start_error);
+    const auto middle = Reverse ? left : checked_vector_index(index, limit, true, "rotate_copy: middle out of range");
+    std::optional<std::size_t> right;
+    if constexpr (!std::same_as<End, std::nullopt_t>)
+        right = checked_vector_index(end, limit, true, end_error);
+    else if constexpr (sized)
+        right = limit;
+    if (left > middle || (right && middle > *right))
+        throw std::invalid_argument(Reverse ? "reverse_copy: start exceeds end"
+                                            : "rotate_copy: expected start <= middle <= end");
+
+    std::vector<T> result;
+    const auto check_capacity = [&](std::size_t count) {
+        if (count > capacity) throw std::out_of_range("copy: destination interval is too small");
+        if (count > result.max_size())
+            throw std::length_error(Reverse ? "reverse_copy: result exceeds max_size" : "rotate_copy: result exceeds max_size");
+    };
+    if (right) {
+        check_capacity(*right - left);
+        if constexpr (sized) result.reserve(*right - left);
+    }
+    if constexpr (std::same_as<R, Range>) {
+        for (auto i = left; i < *right; ++i)
+            result.emplace_back(static_cast<long long>(static_cast<::i128>(values.first)
+                                                       + static_cast<::i128>(i) * values.step));
+    } else {
+        auto it = std::begin(values);
+        const auto last = std::end(values);
+        using Difference = std::iter_difference_t<decltype(it)>;
+        if (static_cast<u128>(left) > static_cast<u128>(std::numeric_limits<Difference>::max())
+                || std::ranges::advance(it, static_cast<Difference>(left), last) != 0)
+            throw std::out_of_range(start_error);
+        while (!right || result.size() < *right - left) {
+            if (it == last) {
+                if (right) throw std::out_of_range(end_error);
+                break;
+            }
+            check_capacity(result.size() + 1);
+            result.emplace_back(*it);
+            if (right && result.size() == *right - left) break;
+            ++it;
+        }
+    }
+    if constexpr (Reverse) std::reverse(result.begin(), result.end());
+    else sequence_rotate(result, middle - left);
+    return result;
+}
+
+template<class T, class R, class Index, class Start, class End>
+std::vector<T> sequence_rotate_copy(const R& values, Index index, Start start, End end,
+                                    std::size_t capacity = std::numeric_limits<std::size_t>::max()) {
+    return sequence_reorder_interval_copy<false, T>(values, index, start, end, capacity);
+}
+
+template<class T, class R, class Start, class End>
+std::vector<T> sequence_reverse_copy(const R& values, Start start, End end,
+                                     std::size_t capacity = std::numeric_limits<std::size_t>::max()) {
+    return sequence_reorder_interval_copy<true, T>(values, start, start, end, capacity);
 }
 
 template<class T, class R>
@@ -4236,6 +4235,7 @@ std::vector<T> sequence_reverse_copy(const R& values) {
     }
     return result;
 }
+#endif
 
 template<class R, class T>
 void sequence_fill(R& values, const T& value) {
@@ -4260,17 +4260,60 @@ void sequence_generate(R& values, Generator generate_value) {
     }
 }
 
+template<class T, class R>
+std::vector<T> checked_ordered_rows(const R& rows, const char* size_error) {
+    constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (bounded_sequence_length(rows, static_cast<__int128>(limit) + 1) > limit)
+        throw std::out_of_range(size_error);
+    std::vector<T> values;
+    if constexpr (requires { rows.size(); }) {
+        values.reserve(rows.size());
+    }
+    for (const auto& row : rows) {
+        if (values.size() == limit) throw std::out_of_range(size_error);
+        values.emplace_back(row);
+    }
+    return values;
+}
+
+inline bool compress_bytes(std::vector<char>& values) {
+    std::array<int, 256> ranks{};
+    for (unsigned char value : values) ranks[value] = 1;
+    int next = 0;
+    for (int& rank : ranks) {
+        const bool present = rank != 0;
+        rank = next;
+        next += present;
+    }
+    for (char& value : values) value = static_cast<char>(ranks[static_cast<unsigned char>(value)]);
+    return true;
+}
+
 template<class R, class Start>
 void sequence_iota(R& values, Start start) {
     using T = typename R::value_type;
-    if constexpr (std::integral<T>) {
+    if constexpr (std::integral<T> || std::same_as<T, i128> || std::same_as<T, u128>) {
         const auto size = values.size();
         if (size == 0) return;
-        __int128 next = start;
-        const auto last = next + static_cast<__int128>(size) - 1;
-        if (next < std::numeric_limits<T>::min() || last > std::numeric_limits<T>::max())
-            throw std::overflow_error("iota: values do not fit the element type");
-        for (auto&& value : values) value = static_cast<T>(next++);
+        constexpr const char* overflow = "iota: values do not fit the element type";
+        constexpr auto maximum = static_cast<u128>(std::numeric_limits<T>::max());
+        bool negative = false;
+        if constexpr (std::numeric_limits<Start>::is_signed) negative = start < 0;
+        if (negative) {
+            if (static_cast<i128>(start) < static_cast<i128>(std::numeric_limits<T>::min()))
+                throw std::overflow_error(overflow);
+        } else if (static_cast<u128>(start) > maximum) {
+            throw std::overflow_error(overflow);
+        }
+        auto next = static_cast<T>(start);
+        // Unsigned subtraction also gives the exact distance from a negative start.
+        if (static_cast<u128>(size - 1) > maximum - static_cast<u128>(next))
+            throw std::overflow_error(overflow);
+        auto remaining = size;
+        for (auto&& value : values) {
+            value = next;
+            if (--remaining != 0) next = static_cast<T>(next + 1);
+        }
 #ifdef AC_HAS_ACL
     } else {
         validate_current_modints(start);
@@ -4305,19 +4348,29 @@ std::vector<T> sequence_copy(const R& values) {
         result.reserve(static_cast<std::size_t>(size));
     }
     auto&& input = sequence_algorithm_range(values);
-    ::copy(input, std::back_inserter(result));
+    if constexpr (std::ranges::input_range<decltype(input)>)
+        ::copy(input, std::back_inserter(result));
+    else
+        for (const auto& value : input) result.emplace_back(value);
     return result;
 }
 
-template<class T, class R>
-std::vector<T> sequence_sample(const R& values, long long requested, std::mt19937_64& engine) {
-    if (requested < 0) throw std::invalid_argument("sample: count must be nonnegative");
+template<class Count>
+u128 checked_sample_count(Count requested) {
+    if constexpr (std::numeric_limits<Count>::is_signed)
+        if (requested < 0) throw std::invalid_argument("sample: count must be nonnegative");
+    return static_cast<u128>(requested);
+}
+
+template<class T, class R, class Count>
+std::vector<T> sequence_sample(const R& values, Count requested, std::mt19937_64& engine) {
+    const auto limit = checked_sample_count(requested);
     std::vector<T> result;
-    if (requested == 0) return result;
+    if (limit == 0) return result;
     if constexpr (std::same_as<R, Range>) {
         // Sample positions without walking a potentially enormous integer range.
         const auto size = static_cast<std::uint64_t>(sequence_length(values));
-        const auto count = std::min(size, static_cast<std::uint64_t>(requested));
+        const auto count = static_cast<std::uint64_t>(std::min(static_cast<u128>(size), limit));
         if (count == size) return sequence_copy<T>(values);
         if (count > result.max_size()) throw std::length_error("sample: result exceeds max_size");
         result.reserve(static_cast<std::size_t>(count));
@@ -4331,13 +4384,14 @@ std::vector<T> sequence_sample(const R& values, long long requested, std::mt1993
                                                        + static_cast<__int128>(values.step) * i));
     } else {
         if constexpr (requires { values.size(); }) {
-            const auto size = sequence_length(values);
-            if (size <= requested) return sequence_copy<T>(values);
-            if (std::cmp_greater(requested, result.max_size()))
-                throw std::length_error("sample: result exceeds max_size");
-            result.reserve(static_cast<std::size_t>(requested));
+            const auto size = static_cast<u128>(sequence_length(values));
+            if (size <= limit) return sequence_copy<T>(values);
+            if (limit > result.max_size()) throw std::length_error("sample: result exceeds max_size");
+            result.reserve(static_cast<std::size_t>(limit));
         }
-        ::sample(values, std::back_inserter(result), requested, engine);
+        using Difference = std::ranges::range_difference_t<const R>;
+        const auto count = std::min(limit, static_cast<u128>(std::numeric_limits<Difference>::max()));
+        ::sample(values, std::back_inserter(result), static_cast<Difference>(count), engine);
     }
     return result;
 }
@@ -4418,8 +4472,26 @@ std::vector<T> sequence_copy_if(const R& values, Pred predicate, Proj project = 
     return result;
 }
 
-template<bool Backward, class R, class S>
-long long sequence_copy_to(const R& values, S& destination, long long index) {
+template<class R, class S>
+void validate_copy_row_widths(const R& input, const S& destination) {
+    if constexpr (requires { destination.column_count(); }) {
+        for (const auto& row : input)
+            if (row.size() != static_cast<std::size_t>(destination.column_count()))
+                throw std::invalid_argument("copy: row width must match destination columns");
+    }
+}
+
+template<class S, class Index, class... R>
+void validate_sized_copy_capacity(const S& destination, Index index, const R&... values) {
+    const auto offset = checked_vector_index(index, destination.size(), true, "copy: destination out of range");
+    if constexpr ((... && (std::same_as<R, Range> || requires(const R& input) { input.size(); }))) {
+        if ((sequence_length(values) + ...) > destination.size() - offset)
+            throw std::out_of_range("copy: destination interval is too small");
+    }
+}
+
+template<bool Backward, class R, class S, class Index>
+long long sequence_copy_to(const R& values, S& destination, Index index) {
     const auto offset = checked_vector_index(index, destination.size(), true, "copy: destination out of range");
     const auto capacity = Backward ? offset : destination.size() - offset;
     auto&& input = sequence_algorithm_range(values);
@@ -4435,16 +4507,12 @@ long long sequence_copy_to(const R& values, S& destination, long long index) {
             ++count;
         }
     }
-    const auto boundary = static_cast<long long>(Backward ? offset - count : offset + count);
+    const auto boundary = ::ac_detail::checked_ll(Backward ? offset - count : offset + count, "copy");
     if (count == 0) return boundary;
     if constexpr (std::same_as<R, S>) {
         if (&values == &destination) return boundary;
     }
-    if constexpr (requires { destination.column_count(); }) {
-        for (const auto& row : input)
-            if (row.size() != static_cast<std::size_t>(destination.column_count()))
-                throw std::invalid_argument("copy: row width must match destination columns");
-    }
+    validate_copy_row_widths(input, destination);
     using Difference = std::iter_difference_t<decltype(std::begin(destination))>;
     if constexpr (Backward && std::ranges::bidirectional_range<decltype(input)>) {
         ::copy_backward(input, std::next(std::begin(destination), static_cast<Difference>(offset)));
@@ -4455,8 +4523,49 @@ long long sequence_copy_to(const R& values, S& destination, long long index) {
     return boundary;
 }
 
-template<bool Backward, class R>
-long long sequence_copy_within(R& values, long long left, long long right, long long index) {
+template<class T, class Y, class YesIndex, class N, class NoIndex>
+std::pair<long long, long long> sequence_partition_write(
+    const std::pair<std::vector<T>, std::vector<T>>& parts, Y& yes, YesIndex yes_index,
+    N& no, NoIndex no_index) {
+    const auto yes_start = checked_vector_index(yes_index, yes.size(), true, "partition_copy: destination out of range");
+    const auto no_start = checked_vector_index(no_index, no.size(), true, "partition_copy: destination out of range");
+    if (parts.first.size() > yes.size() - yes_start || parts.second.size() > no.size() - no_start)
+        throw std::out_of_range("partition_copy: destination interval is too small");
+    constexpr auto result_limit = std::numeric_limits<long long>::max();
+    if (yes_start + parts.first.size() > static_cast<u128>(result_limit)
+            || no_start + parts.second.size() > static_cast<u128>(result_limit))
+        throw std::overflow_error("partition_copy: result does not fit in i64");
+    if constexpr (std::same_as<Y, N>) {
+        if (std::addressof(yes) == std::addressof(no) && !parts.first.empty() && !parts.second.empty()
+            && yes_start < no_start + parts.second.size() && no_start < yes_start + parts.first.size())
+            throw std::invalid_argument("partition_copy: destination intervals overlap");
+    }
+    validate_copy_row_widths(parts.first, yes);
+    validate_copy_row_widths(parts.second, no);
+    const auto yes_end = sequence_copy_to<false>(parts.first, yes, yes_index);
+    const auto no_end = sequence_copy_to<false>(parts.second, no, no_index);
+    return {yes_end, no_end};
+}
+
+template<class T, class R, class S, class Index, class Count>
+long long sequence_sample_to(const R& values, S& destination, Index index,
+                             Count requested, std::mt19937_64& engine) {
+    const auto limit = checked_sample_count(requested);
+    const auto offset = checked_vector_index(index, destination.size(), true, "sample: destination out of range");
+    if (limit == 0) return ::ac_detail::checked_ll(offset, "sample");
+    if constexpr (std::same_as<R, Range> || requires { values.size(); }) {
+        if (std::min(static_cast<u128>(sequence_length(values)), limit) > destination.size() - offset)
+            throw std::out_of_range("sample: destination interval is too small");
+    }
+    auto pending_engine = engine;
+    const auto picked = sequence_sample<T>(values, requested, pending_engine);
+    const auto end = sequence_copy_to<false>(picked, destination, index);
+    engine = pending_engine;
+    return end;
+}
+
+template<bool Backward, class R, class Left, class Right, class Index>
+long long sequence_copy_within(R& values, Left left, Right right, Index index) {
     const auto size = values.size();
     const auto first = checked_vector_index(left, size, true, "copy: source out of range");
     const auto last = checked_vector_index(right, size, true, "copy: source out of range");
@@ -4466,7 +4575,7 @@ long long sequence_copy_within(R& values, long long left, long long right, long 
     if (count > (Backward ? offset : size - offset))
         throw std::out_of_range("copy: destination interval is too small");
     const auto start = Backward ? offset - count : offset;
-    const auto boundary = static_cast<long long>(Backward ? start : offset + count);
+    const auto boundary = ::ac_detail::checked_ll(Backward ? start : offset + count, "copy");
     if (count == 0 || start == first) return boundary;
     if (Backward ? start < first && offset > first : start > first && start < last)
         throw std::invalid_argument("copy: overlap requires the opposite copy direction");
@@ -4480,10 +4589,71 @@ long long sequence_copy_within(R& values, long long left, long long right, long 
     return boundary;
 }
 
-template<class Container>
-void swap_container(Container& left, Container& right) {
-    static_assert(noexcept(left.swap(right)), "swap: container contents must be swappable without throwing");
-    if (std::addressof(left) != std::addressof(right)) left.swap(right);
+template<class R, class Item>
+auto take_sequence_element(const R& source, Item& item) {
+    using T = std::iter_value_t<decltype(std::begin(source))>;
+    if constexpr (requires { source.column_count(); }) {
+        return std::exchange(item, T(static_cast<std::size_t>(source.column_count())));
+    } else if constexpr (std::is_arithmetic_v<T> || ::ac_detail::io::is_modint_v<T>
+                         || is_checked_dynamic_modint<T>::value) {
+        return static_cast<T>(item);
+    } else {
+        return std::exchange(item, T{});
+    }
+}
+
+template<bool Backward, class R, class S, class Left, class Right, class Index>
+long long sequence_move_interval(R& source, Left left, Right right, S& destination, Index index) {
+    const auto first = checked_vector_index(left, source.size(), true, "move: source out of range");
+    const auto last = checked_vector_index(right, source.size(), true, "move: source out of range");
+    const auto offset = checked_vector_index(index, destination.size(), true, "move: destination out of range");
+    if (first > last) throw std::out_of_range("move: source endpoints are reversed");
+    const auto count = last - first;
+    if (count > (Backward ? offset : destination.size() - offset))
+        throw std::out_of_range("move: destination interval is too small");
+    const auto start = Backward ? offset - count : offset;
+    const auto end = Backward ? offset : offset + count;
+    const auto boundary = ::ac_detail::checked_ll(Backward ? start : end, "move");
+    if (count == 0) return boundary;
+    if constexpr (std::same_as<R, S>) {
+        if (std::addressof(source) == std::addressof(destination)) {
+            if (start == first) return boundary;
+            if (Backward ? start < first && end > first : start > first && start < last)
+                throw std::invalid_argument("move: overlap requires the opposite move direction");
+        }
+    }
+    using InputDifference = std::iter_difference_t<decltype(std::begin(source))>;
+    using OutputDifference = std::iter_difference_t<decltype(std::begin(destination))>;
+    const auto begin = std::begin(source);
+    const auto from = std::next(begin, static_cast<InputDifference>(first));
+    const auto to = std::next(from, static_cast<InputDifference>(count));
+    validate_copy_row_widths(std::ranges::subrange(from, to), destination);
+    auto output = std::next(std::begin(destination), static_cast<OutputDifference>(Backward ? end : start));
+    if constexpr (Backward) {
+        auto input = to;
+        while (input != from) {
+            --input;
+            --output;
+            auto&& item = *input;
+            *output = take_sequence_element(source, item);
+        }
+    } else {
+        for (auto input = from; input != to; ++input, ++output) {
+            auto&& item = *input;
+            *output = take_sequence_element(source, item);
+        }
+    }
+    return boundary;
+}
+
+template<bool Backward, class R, class S, class Index>
+long long sequence_move_to(R& source, S& destination, Index index) {
+    return sequence_move_interval<Backward>(source, 0, source.size(), destination, index);
+}
+
+template<bool Backward, class R, class Left, class Right, class Index>
+long long sequence_move_within(R& source, Left left, Right right, Index index) {
+    return sequence_move_interval<Backward>(source, left, right, source, index);
 }
 
 template<class R, class S>
@@ -4582,6 +4752,44 @@ long long sequence_remove(R& values, Pred pred, Proj project = {}) {
     }
 }
 
+template<class Entry, class R, class Pred>
+long long checked_erase_if(R& values, Pred pred) {
+    if (!std::in_range<long long>(values.size()))
+        throw std::length_error("erase_if: count exceeds i64");
+    std::vector<bool> drop;
+    drop.reserve(values.size());
+    long long removed = 0;
+    for (const auto& item : std::as_const(values)) {
+        const bool selected = [&] {
+            if constexpr (std::same_as<Entry, std::remove_cvref_t<decltype(item)>>)
+                return std::invoke(pred, item);
+            else
+                return std::invoke(pred, Entry(item));
+        }();
+        drop.push_back(selected);
+        removed += selected;
+    }
+    if (removed == 0) return 0;
+    auto it = values.begin();
+    if constexpr (std::ranges::random_access_range<R>) {
+        auto out = it;
+        for (bool erase : drop) {
+            if (!erase) {
+                if (out != it) *out = std::ranges::iter_move(it);
+                ++out;
+            }
+            ++it;
+        }
+        values.erase(out, it);
+    } else {
+        for (bool erase : drop) {
+            if (erase) it = values.erase(it);
+            else ++it;
+        }
+    }
+    return removed;
+}
+
 template<class T, class R, class Pred, class Proj = std::identity>
 std::vector<T> sequence_remove_copy(const R& values, Pred pred, Proj project = {}) {
     std::vector<T> result;
@@ -4675,35 +4883,6 @@ bool sequence_ends_with(const R& values, const S& suffix, Pred pred = {}, Proj1 
     return true;
 }
 
-template<class T, class U, class L, class R>
-auto zip_longest(const L& left, const R& right) {
-    std::vector<std::pair<std::optional<T>, std::optional<U>>> result;
-    const auto check_length = [&result]<class C>(const C& input) {
-        if constexpr (std::is_same_v<C, Range> || requires { input.size(); }) {
-            if (sequence_length(input) > static_cast<__int128>(result.max_size()))
-                throw std::length_error("zip_longest: result is too large");
-        }
-    };
-    check_length(left);
-    check_length(right);
-
-    auto i = std::begin(left);
-    auto j = std::begin(right);
-    const auto left_end = std::end(left);
-    const auto right_end = std::end(right);
-    while (i != left_end || j != right_end) {
-        auto& row = result.emplace_back();
-        if (i != left_end) {
-            row.first.emplace(*i);
-            ++i;
-        }
-        if (j != right_end) {
-            row.second.emplace(*j);
-            ++j;
-        }
-    }
-    return result;
-}
 template<class C>
 void check_eager_enumerate(const C& values, long long start) {
     if (sequence_length(values) > static_cast<__int128>(std::numeric_limits<long long>::max()) - start + 1)
@@ -4738,10 +4917,13 @@ V dict_get(const std::map<K, V>& values, const K& key, const V& fallback) {
     return it == values.end() ? fallback : it->second;
 }
 
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class> inline constexpr bool is_std_map = false;
 template<class K, class V, class Compare, class Allocator>
 inline constexpr bool is_std_map<std::map<K, V, Compare, Allocator>> = true;
+#endif
 
+#ifndef kuma_gen_without_mixed_dict_spread
 template<class T>
 concept DictSpreadScalar = std::same_as<T, int> || std::same_as<T, long long> ||
     std::same_as<T, double> || std::same_as<T, bool> || std::same_as<T, char> ||
@@ -4750,6 +4932,30 @@ concept DictSpreadScalar = std::same_as<T, int> || std::same_as<T, long long> ||
 template<class> inline constexpr bool is_spread_dict = false;
 template<DictSpreadScalar K, DictSpreadScalar V>
 inline constexpr bool is_spread_dict<std::map<K, V>> = true;
+template<DictSpreadScalar K, DictSpreadScalar V, class Hash, class KeyEqual, class Allocator>
+inline constexpr bool is_spread_dict<std::unordered_map<K, V, Hash, KeyEqual, Allocator>> =
+    std::same_as<Hash, std::hash<K>> && std::same_as<KeyEqual, std::equal_to<K>> &&
+    std::same_as<Allocator, std::allocator<std::pair<const K, V>>>;
+
+template<class Row> struct DictSpreadRow { using dictionary = void; };
+template<DictSpreadScalar K, DictSpreadScalar V>
+struct DictSpreadRow<std::pair<K, V>> { using dictionary = std::map<K, V>; };
+template<DictSpreadScalar K, DictSpreadScalar V>
+struct DictSpreadRow<std::tuple<K, V>> : DictSpreadRow<std::pair<K, V>> {};
+
+template<class Source> struct DictSpreadRows { using dictionary = void; };
+template<class Row> struct DictSpreadRows<std::vector<Row>> : DictSpreadRow<Row> {};
+template<class Row> struct DictSpreadRows<std::deque<Row>> : DictSpreadRow<Row> {};
+template<class Row> struct DictSpreadRows<std::list<Row>> : DictSpreadRow<Row> {};
+template<class Row, std::size_t N>
+struct DictSpreadRows<std::array<Row, N>> : DictSpreadRow<Row> {};
+
+template<class Source>
+inline constexpr bool is_dict_spread_rows = !std::same_as<typename DictSpreadRows<Source>::dictionary, void>;
+
+template<class Source>
+using dict_spread_destination_t = std::conditional_t<is_dict_spread_rows<Source>,
+                                                     typename DictSpreadRows<Source>::dictionary, Source>;
 
 template<class To, class From>
 To dict_spread_value(From&& value) {
@@ -4767,11 +4973,20 @@ void dict_spread_into(Dest& dest, const Source& source) {
             ::ac_detail::validate_ordered_finite(key);
             dest.insert_or_assign(key, value);
         }
+    } else if constexpr (is_spread_dict<Dest> && is_dict_spread_rows<Source>) {
+        for (const auto& [entry_key, entry_value] : source) {
+            auto key = dict_spread_value<typename Dest::key_type>(entry_key);
+            ::ac_detail::validate_ordered_finite(key);
+            auto value = dict_spread_value<typename Dest::mapped_type>(entry_value);
+            dest.insert_or_assign(std::move(key), std::move(value));
+        }
     } else {
-        static_assert(false, "dictionary spread requires matching standard dictionaries with basic key and value types");
+        static_assert(false, "dictionary spread requires matching standard dictionaries or key/value sequences with basic types");
     }
 }
+#endif
 
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class Map>
 struct DictGetReceiver {
     const Map& values;
@@ -4792,45 +5007,16 @@ constexpr decltype(auto) dict_get_receiver(Receiver&& receiver) noexcept {
     else
         return std::forward<Receiver>(receiver);
 }
+#endif
 
-// Slices always own their result. Wide arithmetic handles LL_MIN steps/bounds
-// without negating LL_MIN or overflowing the final loop increment.
-struct SliceBounds { __int128 start, stop, step, count; };
-inline SliceBounds slice_bounds(std::size_t length, std::optional<long long> first,
-                                std::optional<long long> last, std::optional<long long> stride) {
-    using Wide = __int128;
-    const Wide n = static_cast<Wide>(length);
-    const Wide step = stride.value_or(1);
-    if (step == 0) error("slice step must not be zero");
-    auto normalize = [=](std::optional<long long> bound, bool is_start) -> Wide {
-        if (!bound) return step > 0 ? (is_start ? 0 : n) : (is_start ? n - 1 : -1);
-        Wide index = *bound;
-        if (index < 0) index += n;
-        const Wide low = step > 0 ? 0 : -1;
-        const Wide high = step > 0 ? n : n - 1;
-        return std::min(std::max(index, low), high);
-    };
-    const Wide start = normalize(first, true), stop = normalize(last, false);
-    const Wide count = step > 0 ? (start < stop ? 1 + (stop - start - 1) / step : 0)
-                               : (start > stop ? 1 + (start - stop - 1) / (-step) : 0);
-    return {start, stop, step, count};
-}
-
-template<class C>
-C slice(const C& values, std::optional<long long> first,
-        std::optional<long long> last, std::optional<long long> stride) {
-    using Wide = __int128;
-    const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
-    C result;
-    result.reserve(static_cast<std::size_t>(count));
-    for (Wide index = start; step > 0 ? index < stop : index > stop; index += step)
-        result.push_back(values[static_cast<std::size_t>(index)]);
-    return result;
+inline std::vector<long long> slice(const Range& values, std::optional<i128> first,
+                                    std::optional<i128> last, std::optional<i128> stride) {
+    return range_slice(values, first, last, stride);
 }
 
 template<class T, std::size_t N>
-std::vector<std::remove_cv_t<T>> slice(const T (&values)[N], std::optional<long long> first,
-                                      std::optional<long long> last, std::optional<long long> stride) {
+std::vector<std::remove_cv_t<T>> slice(const T (&values)[N], std::optional<i128> first,
+                                      std::optional<i128> last, std::optional<i128> stride) {
     const auto [start, stop, step, count] = slice_bounds(N, first, last, stride);
     std::vector<std::remove_cv_t<T>> result;
     result.reserve(static_cast<std::size_t>(count));
@@ -4839,8 +5025,8 @@ std::vector<std::remove_cv_t<T>> slice(const T (&values)[N], std::optional<long 
     return result;
 }
 
-inline std::string slice(const std::string_view& values, std::optional<long long> first,
-                         std::optional<long long> last, std::optional<long long> stride) {
+inline std::string slice(const std::string_view& values, std::optional<i128> first,
+                         std::optional<i128> last, std::optional<i128> stride) {
     const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
     std::string result;
     result.reserve(static_cast<std::size_t>(count));
@@ -4850,8 +5036,8 @@ inline std::string slice(const std::string_view& values, std::optional<long long
 }
 
 template<class T, std::size_t N>
-std::vector<std::remove_cv_t<T>> slice(const std::span<T, N>& values, std::optional<long long> first,
-                                      std::optional<long long> last, std::optional<long long> stride) {
+std::vector<std::remove_cv_t<T>> slice(const std::span<T, N>& values, std::optional<i128> first,
+                                      std::optional<i128> last, std::optional<i128> stride) {
     const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
     std::vector<std::remove_cv_t<T>> result;
     result.reserve(static_cast<std::size_t>(count));
@@ -4860,95 +5046,18 @@ std::vector<std::remove_cv_t<T>> slice(const std::span<T, N>& values, std::optio
     return result;
 }
 
-template<class T, class A>
-std::deque<T, A> slice(const std::deque<T, A>& values, std::optional<long long> first,
-                       std::optional<long long> last, std::optional<long long> stride) {
-    const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
-    std::deque<T, A> result(values.get_allocator());
-    for (__int128 index = start; step > 0 ? index < stop : index > stop; index += step)
-        result.push_back(values[static_cast<std::size_t>(index)]);
-    return result;
-}
-
-template<class T, std::size_t N>
-std::vector<T> slice(const std::array<T, N>& values, std::optional<long long> first,
-                     std::optional<long long> last, std::optional<long long> stride) {
-    const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
-    std::vector<T> result;
-    result.reserve(static_cast<std::size_t>(count));
-    for (__int128 index = start; step > 0 ? index < stop : index > stop; index += step)
-        result.push_back(values[static_cast<std::size_t>(index)]);
-    return result;
-}
-
 template<class T, class K>
-std::vector<T> slice(const SortedList<T,K>& values, std::optional<long long> first,
-                                    std::optional<long long> last, std::optional<long long> stride) {
-    return slice(values.snapshot(), first, last, stride);
+std::vector<T> slice(const SortedList<T,K>& values, std::optional<i128> first,
+                                    std::optional<i128> last, std::optional<i128> stride) {
+    return sorted_list_slice(values, first, last, stride);
 }
 
-// Braced initialization sequences source and bounds left-to-right. The source
-// reference is used only during this full expression, including temporary input.
-template<class C>
-struct CppSliceRequest {
-    const C& values;
-    std::optional<long long> first, last, stride;
-};
-template<class C>
-CppSliceRequest(const C&, std::optional<long long>, std::optional<long long>,
-                std::optional<long long>) -> CppSliceRequest<C>;
-
-template<class T>
-std::optional<long long> cpp_slice_bound(T value) {
-    static_assert((std::is_integral_v<T> || std::is_same_v<T, __int128> ||
-                   std::is_same_v<T, unsigned __int128>) && !std::is_same_v<T, bool>,
-                  "Kuma slice bounds must be integers (not bool)");
-    using Limits = std::numeric_limits<long long>;
-    // Compare in the original type: even signed __int128 cannot represent
-    // every unsigned __int128 bound.
-    if constexpr (std::numeric_limits<T>::digits > Limits::digits) {
-        if (value > static_cast<T>(Limits::max()))
-            error("slice bound exceeds signed 64-bit range");
-        if constexpr (std::numeric_limits<T>::is_signed) {
-            if (value < static_cast<T>(Limits::min()))
-                error("slice bound exceeds signed 64-bit range");
-        }
-    }
-    return static_cast<long long>(value);
-}
 #ifndef kuma_gen_without_mixed_sequence_adapters
 template<class C>
 auto cpp_slice(CppSliceRequest<C> request) {
     return slice(request.values, request.first, request.last, request.stride);
 }
-#endif // kuma_gen_without_mixed_sequence_adapters
-
-// Build a replacement before swapping: overlap and failed copies do not leave
-// the target partially modified. Step-one replacement may change the length.
-template<class C>
-void assign_slice(C& values, std::optional<long long> first, std::optional<long long> last,
-                  std::optional<long long> stride, C replacement) {
-    const auto [start, stop, step, count] = slice_bounds(values.size(), first, last, stride);
-    if (step == 1) {
-        const auto final_size = static_cast<__int128>(values.size()) - count + replacement.size();
-        if (final_size > values.max_size()) error("slice assignment exceeds max_size");
-        C result;
-        result.reserve(static_cast<std::size_t>(final_size));
-        const auto begin = static_cast<std::size_t>(start);
-        const auto end = static_cast<std::size_t>(start + count);
-        result.insert(result.end(), values.begin(), values.begin() + begin);
-        result.insert(result.end(), replacement.begin(), replacement.end());
-        result.insert(result.end(), values.begin() + end, values.end());
-        values.swap(result);
-    } else {
-        if (count != static_cast<__int128>(replacement.size())) error("extended slice assignment length mismatch");
-        C result = values;
-        __int128 position = start;
-        for (std::size_t i = 0; i < replacement.size(); ++i, position += step)
-            result[static_cast<std::size_t>(position)] = replacement[i];
-        values.swap(result);
-    }
-}
+#endif
 
 template<class Item, class C, class F, class Acc>
 Acc fold(const C& values, F callback, Acc initial) {
@@ -5003,6 +5112,7 @@ std::ostream& operator<<(kuma_rt::RecordOutputFallback output, const T& value) {
 // M6 helpers operate on ordinary C++ values. The native compiler resolves types.
 // They do not claim M1-M5 borrow checking for arbitrary user-defined C++ code.
 namespace kuma_rt {
+#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class R>
 using cpp_item = std::conditional_t<std::is_same_v<std::remove_cvref_t<R>, std::vector<bool>>,
     bool, std::remove_cvref_t<decltype(*std::begin(std::declval<const R&>()))>>;
@@ -5012,7 +5122,9 @@ template<class Item, class... Cs>
 inline constexpr bool is_owned_iteration_view<ZipView<Item, Cs...>> = true;
 template<class Item, class C>
 inline constexpr bool is_owned_iteration_view<EnumerateView<Item, C>> = true;
+#endif
 
+#ifndef kuma_gen_without_mixed_sequence_adapters
 // Check nested values as well as the outer range. A vector of string_views
 // or a tuple containing a reference is not an owning snapshot.
 template<class T> struct CppViewOwns : std::bool_constant<std::is_arithmetic_v<T>> {};
@@ -5053,6 +5165,55 @@ template<class A, class B>
 struct CppViewValue<std::pair<A, B>> { using type = std::pair<cpp_view_value_t<A>, cpp_view_value_t<B>>; };
 template<class T>
 struct CppViewValue<std::vector<T>> { using type = std::vector<cpp_view_value_t<T>>; };
+
+#ifndef count_by
+template<class R, class Key>
+auto cpp_count_by_owned(R&& values, Key&& key) {
+    using Reference = std::ranges::range_reference_t<R>;
+    using ResultKey = std::decay_t<std::invoke_result_t<Key&, Reference>>;
+    static_assert(KumaOrderedValue<ResultKey>::value, "count_by: expected an owning ordered key");
+    return ::count_by(std::forward<R>(values), std::forward<Key>(key));
+}
+#endif
+#endif
+
+#ifndef kuma_gen_without_mixed_sequence_adapters
+#ifndef sum_by_key
+template<class Receiver, class Key, class Project>
+decltype(auto) cpp_member_sum_by_key(Receiver&& receiver, Key&& key, Project&& project) {
+    if constexpr (requires {
+        std::forward<Receiver>(receiver).sum_by_key(std::forward<Key>(key), std::forward<Project>(project));
+    }) {
+        return std::forward<Receiver>(receiver).sum_by_key(std::forward<Key>(key), std::forward<Project>(project));
+    } else {
+        auto&& source = mixed_iteration_range(receiver);
+        using Source = std::remove_reference_t<decltype(source)>;
+        using Bare = std::remove_cv_t<Source>;
+        auto sum = [&]<class R>(const R& values) {
+            using Reference = std::ranges::range_reference_t<const R>;
+            using ResultKey = std::decay_t<std::invoke_result_t<Key&, Reference>>;
+            static_assert(KumaOrderedValue<ResultKey>::value, "sum_by_key: expected an owning ordered key");
+            return ::sum_by_key(values, std::forward<Key>(key), std::forward<Project>(project));
+        };
+        if constexpr (MixedSortedByView<Bare>::value) {
+            using Item = typename Bare::value_type;
+            static_assert(CppViewOwns<Item>::value, "sum_by_key: view elements must have owning values");
+            return sum(forward_values<Item>(source));
+        } else if constexpr (std::ranges::input_range<const Source> && !is_kuma_view<Bare>::value) {
+            using Original = std::ranges::range_value_t<const Source>;
+            using Item = cpp_view_value_t<Original>;
+            if constexpr (std::same_as<Original, Item> ||
+                          !std::is_constructible_v<Item, std::ranges::range_reference_t<const Source>>)
+                return sum(source);
+            else
+                return sum(forward_values<Item>(source));
+        } else {
+            static_assert(std::ranges::input_range<const Source> && !is_kuma_view<Bare>::value,
+                          "sum_by_key: expected a const input range");
+        }
+    }
+}
+#endif
 
 template<class R, class T>
 decltype(auto) cpp_materialize_view_result(T&& value) {
@@ -5264,17 +5425,7 @@ template<class R>
 auto cpp_enumerate(const R& values, long long start) { return enumerate<cpp_view_result_t<R, cpp_item<R>>>(values, start); }
 template<class R, class I> requires std::is_integral_v<std::remove_cvref_t<I>>
 auto cpp_enumerate(const R& values, I&& start) {
-    if constexpr (std::is_unsigned_v<std::remove_cvref_t<I>>) {
-        const unsigned __int128 wide = start;
-        if (wide > static_cast<unsigned __int128>(std::numeric_limits<long long>::max()))
-            error("enumerate start exceeds signed 64-bit range");
-        return enumerate<cpp_view_result_t<R, cpp_item<R>>>(values, static_cast<long long>(wide));
-    } else {
-        const __int128 wide = start;
-        if (wide < std::numeric_limits<long long>::min() || wide > std::numeric_limits<long long>::max())
-            error("enumerate start exceeds signed 64-bit range");
-        return enumerate<cpp_view_result_t<R, cpp_item<R>>>(values, static_cast<long long>(wide));
-    }
+    return enumerate<cpp_view_result_t<R, cpp_item<R>>>(values, checked_enumerate_start(start));
 }
 template<class... Rs>
 auto cpp_zip(bool strict, const Rs&... values) { return zip<std::tuple<cpp_view_result_t<Rs, cpp_item<Rs>>...>>(strict, values...); }
@@ -5300,17 +5451,8 @@ template<class T>
 long long cpp_view_start(T value) {
     static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>,
                   "enumerate_view start must be an integer, not bool");
-    if constexpr (std::is_integral_v<T>) {
-        if constexpr (std::is_unsigned_v<T>) {
-            if (static_cast<unsigned __int128>(value) >
-                static_cast<unsigned __int128>(std::numeric_limits<long long>::max()))
-                error("enumerate start exceeds signed 64-bit range");
-        } else if (static_cast<__int128>(value) < std::numeric_limits<long long>::min()
-                   || static_cast<__int128>(value) > std::numeric_limits<long long>::max()) {
-            error("enumerate start exceeds signed 64-bit range");
-        }
-        return static_cast<long long>(value);
-    } else return 0;
+    if constexpr (std::is_integral_v<T>) return checked_enumerate_start(value);
+    else return 0;
 }
 
 template<class... Rs>
@@ -5669,32 +5811,6 @@ auto copy_lazy_adjacent_row(const Row& row) {
     } else return std::tuple<int, int>{};  // Keep diagnostics on the assertions above.
 }
 
-template<std::size_t Arity, bool Member, bool IntegerLiteral, bool StringLiteral = false,
-         class R, class F, class Acc>
-decltype(auto) cpp_reduce_tuple_arrow(R&& values, F&& callback, Acc&& initial) {
-    if constexpr (Member && requires { std::forward<R>(values).reduce(std::forward<F>(callback), std::forward<Acc>(initial)); }) {
-        return std::forward<R>(values).reduce(std::forward<F>(callback), std::forward<Acc>(initial));
-    } else if constexpr (Member && is_stock_windows_view<std::remove_cvref_t<R>>) {
-        return windows_reduce_receiver<Arity, IntegerLiteral, StringLiteral>(std::forward<R>(values))
-            .reduce(std::forward<F>(callback), std::forward<Acc>(initial));
-    } else {
-        using Row = cpp_item<R>;
-        constexpr bool matches = arrow_tuple_arity<Arity, Row>();
-        static_assert(matches, "reduce arrow: expected a pair or tuple matching the parameters after the accumulator");
-        if constexpr (matches) {
-            auto apply = [&callback](auto&& acc, const Row& row) {
-                return std::apply([&](const auto&... parts) {
-                    return std::invoke(callback, std::forward<decltype(acc)>(acc), parts...);
-                }, row);
-            };
-            if constexpr (StringLiteral)
-                return cpp_reduce(values, apply, cpp_reduce_string_literal(initial));
-            else
-                return cpp_reduce(values, apply, std::forward<Acc>(initial));
-        }
-    }
-}
-
 template<std::size_t Arity, bool Filter, bool Member, class R, class F>
 decltype(auto) cpp_map_filter_tuple_arrow(R&& values, F&& callback) {
     if constexpr (Member && is_stock_windows_view<std::remove_cvref_t<R>>)
@@ -5703,7 +5819,7 @@ decltype(auto) cpp_map_filter_tuple_arrow(R&& values, F&& callback) {
         return std::forward<R>(values).filter(std::forward<F>(callback));
     else if constexpr (Member && !Filter && requires { std::forward<R>(values).map(std::forward<F>(callback)); })
         return std::forward<R>(values).map(std::forward<F>(callback));
-    else if constexpr (is_plain_vector<std::remove_cvref_t<R>> || is_std_map<std::remove_cvref_t<R>>) {
+    else if constexpr (is_plain_vector<std::remove_cvref_t<R>>) {
         using Elem = typename std::remove_cvref_t<R>::value_type;
         if constexpr (arrow_tuple_arity<Arity, Elem>()) {
             auto apply = [&callback](const Elem& row) { return std::apply(callback, row); };
@@ -5729,47 +5845,6 @@ decltype(auto) tuple_alias(T& value) {
     else return std::get<I>(value);
 }
 
-template<class C, class I, class F>
-long long expand_at(const C& seq, I center, F&& pred) {
-    static_assert(std::is_integral_v<I> && !std::same_as<I, bool>,
-                  "Kuma expand_at: center must be an integer");
-    if constexpr (std::is_integral_v<I> && !std::same_as<I, bool>) {
-        using Item = typename C::value_type;
-        static_assert(std::same_as<std::invoke_result_t<F&, const Item&, const Item&>, bool>,
-                      "Kuma expand_at: predicate must take two elements and return bool");
-        if constexpr (std::is_signed_v<I>) if (center < 0) return 0;
-        const auto i = static_cast<std::make_unsigned_t<I>>(center);
-        const auto n = seq.size();
-        if (i >= n) return 0;
-        // These are actual indices, not distances added to the center.
-        // In particular, i + 1 fits even when n is the largest size_t.
-        std::size_t left = static_cast<std::size_t>(i), right = left + 1;
-        long long matched = 0;
-        while (left != 0 && right < n) {
-            // Materialize only vector<bool> proxy results, not normal values.
-            const Item& a = seq[--left];
-            const Item& b = seq[right++];
-            if (!std::invoke(pred, a, b)) break;
-            ++matched;
-        }
-        return matched;
-    } else {
-        return 0;
-    }
-}
-
-template<class R, class I, class F>
-decltype(auto) cpp_member_expand_at(R&& seq, I&& center, F&& pred) {
-    using C = std::remove_cvref_t<R>;
-    if constexpr (requires { std::forward<R>(seq).expand_at(std::forward<I>(center), std::forward<F>(pred)); }) {
-        return std::forward<R>(seq).expand_at(std::forward<I>(center), std::forward<F>(pred));
-    } else if constexpr (is_plain_vector<C> || is_fixed_array<C>::value || std::same_as<C, std::string>) {
-        return kuma_rt::expand_at(seq, std::forward<I>(center), std::forward<F>(pred));
-    } else {
-        return std::forward<R>(seq).expand_at(std::forward<I>(center), std::forward<F>(pred));
-    }
-}
-
 template<class R>
 constexpr decltype(auto) cpp_member_pairwise(R&& values) {
     if constexpr (requires { std::forward<R>(values).pairwise(); })
@@ -5777,7 +5852,6 @@ constexpr decltype(auto) cpp_member_pairwise(R&& values) {
     else
         return kuma_rt::pairwise_copy(std::forward<R>(values));
 }
-#ifndef kuma_gen_without_mixed_sequence_adapters
 template<class R>
 decltype(auto) cpp_member_enumerate(R&& values) {
     if constexpr (requires { std::forward<R>(values).enumerate(); })
@@ -5794,24 +5868,26 @@ decltype(auto) cpp_member_enumerate(R&& values, A0&& a0, Rest&&... rest) {
     else
         static_assert(sizeof...(Rest) == 0, "Kuma enumerate fallback accepts at most one start value");
 }
-#endif // kuma_gen_without_mixed_sequence_adapters
+#endif
 } // namespace kuma_rt
 
 namespace kuma_rt {
 template <class Rank>
-concept kth_rank = std::integral<Rank> && !std::same_as<Rank, bool>;
+concept kth_rank = (std::integral<Rank> && !std::same_as<Rank, bool>)
+    || std::same_as<Rank, __int128> || std::same_as<Rank, unsigned __int128>;
 
 template <kth_rank Rank>
 std::size_t kth_offset(std::size_t size, Rank k) {
-    if (k <= 0 || static_cast<std::make_unsigned_t<Rank>>(k) > size)
-        throw std::out_of_range("kth selection: rank must be in [1, size]");
-    return static_cast<std::size_t>(k) - 1;
+    constexpr auto bounds_error = "kth selection: rank must be in [1, size]";
+    if (k == 0) throw std::out_of_range(bounds_error);
+    return checked_vector_index(k, size, true, bounds_error) - 1;
 }
 
 template <class K>
 consteval bool kth_owned_key() {
     if constexpr (std::is_reference_v<K>) return false;
-    else if constexpr (std::is_arithmetic_v<K> || std::same_as<std::remove_cv_t<K>, std::string>) return true;
+    else if constexpr (std::is_arithmetic_v<K> || kth_rank<std::remove_cv_t<K>>
+                       || std::same_as<std::remove_cv_t<K>, std::string>) return true;
     else if constexpr (::ac_detail::io::is_tuple_v<K> || ::ac_detail::io::is_pair_v<K>) {
         return []<std::size_t... I>(std::index_sequence<I...>) {
             return (kth_owned_key<std::tuple_element_t<I, K>>() && ...);
@@ -5819,21 +5895,23 @@ consteval bool kth_owned_key() {
     } else return false;
 }
 
-template <bool Largest, class T, class Alloc, kth_rank Rank, class Key>
-T kth_by(const std::vector<T, Alloc>& values, Rank k, Key&& key) {
-    const auto offset = ::kuma_rt::kth_offset(values.size(), k);
+template <bool Largest, class T, class R, kth_rank Rank, class Key, class Validate = std::nullptr_t>
+T kth_by(const R& values, std::size_t size, Rank k, Key&& key, Validate validate = nullptr) {
+    const auto offset = ::kuma_rt::kth_offset(size, k);
     using K = std::decay_t<std::invoke_result_t<Key&, const T&>>;
-    static_assert(kth_owned_key<K>(), "kth selection requires scalar or owning tuple/pair keys");
+    static_assert(!std::same_as<Validate, std::nullptr_t> || kth_owned_key<K>(),
+                  "kth selection requires scalar or owning tuple/pair keys");
     std::vector<K> keys;
     std::vector<std::size_t> order;
-    keys.reserve(values.size());
-    order.reserve(values.size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        const T& row = values[i];
+    keys.reserve(size);
+    order.reserve(size);
+    for (const T& row : values) {
         auto&& projected = std::invoke(key, row);
-        ::ac_detail::validate_ordered_finite(projected);
+        if constexpr (std::same_as<Validate, std::nullptr_t>)
+            ::ac_detail::validate_ordered_finite(projected);
+        else validate(projected);
         keys.emplace_back(std::forward<decltype(projected)>(projected));
-        order.push_back(i);
+        order.push_back(order.size());
     }
     const auto nth = order.begin() + offset;
     // Reorder only indices: owned keys can have const components, and
@@ -5850,7 +5928,23 @@ T kth_by(const std::vector<T, Alloc>& values, Rank k, Key&& key) {
         }
         return a < b;
     });
-    return values[*nth];
+    auto first = values.begin();
+    return *std::ranges::next(first, static_cast<std::iter_difference_t<decltype(first)>>(*nth));
+}
+
+template <bool Largest, class T, class Alloc, kth_rank Rank, class Key>
+T kth_by(const std::vector<T, Alloc>& values, Rank k, Key&& key) {
+    return ::kuma_rt::kth_by<Largest, T>(values, values.size(), k, std::forward<Key>(key));
+}
+
+template <bool Largest, class T, class R, kth_rank Rank, class Key, class Validate = std::nullptr_t>
+T kth_view(const R& values, Rank k, Key&& key, Validate validate = nullptr) {
+    using K = std::decay_t<std::invoke_result_t<Key&, const T&>>;
+    const auto capacity = std::min(std::vector<K>{}.max_size(), std::vector<std::size_t>{}.max_size());
+    const auto size = bounded_sequence_length(values, static_cast<__int128>(capacity) + 1);
+    if (size > capacity) throw std::length_error("kth selection: view exceeds max_size");
+    return ::kuma_rt::kth_by<Largest, T>(
+        forward_values<T>(values), static_cast<std::size_t>(size), k, std::forward<Key>(key), validate);
 }
 
 // kth_smallest — (vector, k) -> T — 1始まりで k 番目に小さい要素
@@ -5884,6 +5978,7 @@ T kth_largest_by(const std::vector<T, Alloc>& values, Rank k, Key&& key) {
 
 // Included only for a source with a checked adaptor declaration, so ordinary
 // C++ source macros cannot interfere with these new names.
+#ifndef kuma_gen_without_mixed_adaptors
 #ifdef kuma_gen_enable_mixed_adaptors
 namespace kuma_rt {
 // Explicit standard queue and stack types are not changed.
@@ -5903,7 +5998,8 @@ class MixedAdaptor {
         else storage_.pop_front();
     }
 public:
-    using value_type = long long;
+    MixedAdaptor() = default;
+    template<class R> explicit MixedAdaptor(const R& values) { push_range(values); }
     bool empty() const { return storage_.empty(); }
     long long size() const {
         if (std::cmp_greater(storage_.size(), std::numeric_limits<long long>::max()))
@@ -5911,6 +6007,17 @@ public:
         return static_cast<long long>(storage_.size());
     }
     void push(long long value) { storage_.push_back(value); }
+    template<class R>
+    void push_range(const R& values) {
+        auto&& input = mixed_iteration_range(values);
+        using Element = std::remove_cvref_t<decltype(*std::begin(input))>;
+        constexpr bool integer = std::same_as<Element, int> || std::same_as<Element, long> || std::same_as<Element, long long>;
+        static_assert(integer, "queue/stack push_range requires a signed integer sequence");
+        if constexpr (integer)
+            for (const auto& value : input) push(value);
+    }
+    void emplace(long long value = 0) { push(value); }
+    void swap(MixedAdaptor& other) { storage_.swap(other.storage_); }
     long long front() const requires (!Stack) { return peek(); }
     long long back() const requires (!Stack) {
         check_nonempty();
@@ -5941,8 +6048,8 @@ public:
 };
 using MixedQueue = MixedAdaptor<false>;
 using MixedStack = MixedAdaptor<true>;
-template<bool Stack> inline constexpr bool is_range_push_adaptor<MixedAdaptor<Stack>> = true;
 } // namespace kuma_rt
+#endif
 #endif
 
 #ifdef AC_HAS_ACL

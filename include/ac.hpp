@@ -20,6 +20,8 @@
 #endif
 #endif
 
+#include "ac_exact_int128.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -307,21 +309,31 @@ inline ll checked_ll(i128 value, const char* operation) {
     return static_cast<ll>(value);
 }
 
-inline ll checked_ipow(ll base, ll exp) {
-    if (exp < 0) throw invalid_argument("ipow: exp must be non-negative");
-    ll result = 1;
+template<class Result, class Exponent>
+Result checked_integer_power(Result base, Exponent exp) {
+    if constexpr (numeric_limits<Exponent>::is_signed)
+        if (exp < 0) throw invalid_argument("ipow: exp must be non-negative");
+    const auto multiply = [](Result a, Result b) {
+        Result product;
+        if (__builtin_mul_overflow(a, b, &product)) {
+            if constexpr (is_same_v<Result, ll>)
+                throw overflow_error("ipow: result does not fit in long long");
+            else
+                throw overflow_error("ipow: result does not fit in the result type");
+        }
+        return product;
+    };
+    Result result = 1;
     while (exp > 0) {
-        if (exp & 1) {
-            result = ac_detail::checked_ll(
-                static_cast<i128>(result) * base, "ipow");
-        }
+        if (exp & 1) result = multiply(result, base);
         exp >>= 1;
-        if (exp > 0) {
-            base = ac_detail::checked_ll(
-                static_cast<i128>(base) * base, "ipow");
-        }
+        if (exp > 0) base = multiply(base, base);
     }
     return result;
+}
+
+inline ll checked_ipow(ll base, ll exp) {
+    return checked_integer_power(base, exp);
 }
 
 inline i128 checked_add_i128(i128 a, i128 b, const char* operation) {
@@ -341,6 +353,285 @@ inline i128 checked_mul_i128(i128 a, i128 b, const char* operation) {
 }
 }  // namespace ac_detail
 
+namespace ac_detail::algorithm {
+struct KumaKSmallestReal {
+    double value = 0;
+    bool operator<(const KumaKSmallestReal& other) const noexcept { return value < other.value; }
+};
+
+// Signed integer in units of the smallest subnormal. Allow 64 extra
+// bits for the queue's terms and the weighted forest's path arithmetic.
+template<class T>
+class ExactBinaryFloatSum {
+    static constexpr int digits = numeric_limits<T>::digits;
+    static constexpr int unit_exponent = numeric_limits<T>::min_exponent - digits;
+    static constexpr int value_bits = numeric_limits<T>::max_exponent - unit_exponent;
+    static_assert(numeric_limits<T>::is_iec559 && numeric_limits<T>::radix == 2 && digits < 128);
+    static constexpr u128 max_mantissa = (u128{1} << digits) - 1;
+    using Words = array<uint64_t, (value_bits + 64 + 63) / 64>;
+    Words words_{};
+
+    static bool bit(const Words& words, int index) {
+        return (words[index / 64] >> (index % 64)) & 1;
+    }
+
+    static bool any_below(const Words& words, int index) {
+        const int word = index / 64, offset = index % 64;
+        for (int i = 0; i < word; ++i)
+            if (words[i] != 0) return true;
+        return (words[word] & ((uint64_t{1} << offset) - 1)) != 0;
+    }
+
+    void add_shifted(uint64_t mantissa, int shift, bool negative) {
+        u128 pending = u128(mantissa) << (shift % 64);
+        for (size_t i = shift / 64; pending != 0 && i < words_.size(); ++i) {
+            const uint64_t low = static_cast<uint64_t>(pending);
+            const uint64_t previous = words_[i];
+            words_[i] = negative ? previous - low : previous + low;
+            const bool carry = negative ? previous < low : words_[i] < previous;
+            pending = (pending >> 64) + carry;
+        }
+    }
+
+    void accumulate(T value, bool subtract) {
+        if constexpr (std::same_as<T, double>) {
+            static_assert(sizeof(T) == sizeof(uint64_t) && digits == 53
+                          && numeric_limits<T>::max_exponent == 1024);
+            constexpr uint64_t implicit_bit = uint64_t{1} << (digits - 1);
+            const uint64_t bits = bit_cast<uint64_t>(value);
+            const int exponent = (bits >> 52) & 0x7ff;
+            const int shift = exponent == 0 ? 0 : exponent - 1;
+            const uint64_t mantissa = (bits & (implicit_bit - 1)) + (exponent == 0 ? 0 : implicit_bit);
+            add_shifted(mantissa, shift, subtract != (bits >> 63));
+        } else {
+            if (value == 0) return;
+            int exponent;
+            const T fraction = std::frexp(std::abs(value), &exponent);
+            const int shift = max(0, exponent - numeric_limits<T>::min_exponent);
+            const auto mantissa = static_cast<u128>(std::ldexp(fraction, exponent - unit_exponent - shift));
+            const bool negative = subtract != std::signbit(value);
+            add_shifted(static_cast<uint64_t>(mantissa), shift, negative);
+            add_shifted(static_cast<uint64_t>(mantissa >> 64), shift + 64, negative);
+        }
+    }
+
+    void combine(const ExactBinaryFloatSum& other, bool subtract) {
+        u128 carry = subtract;
+        for (size_t i = 0; i < words_.size(); ++i) {
+            const auto word = subtract ? ~other.words_[i] : other.words_[i];
+            carry += u128(words_[i]) + word;
+            words_[i] = static_cast<uint64_t>(carry);
+            carry >>= 64;
+        }
+    }
+
+public:
+    ExactBinaryFloatSum() = default;
+    explicit ExactBinaryFloatSum(T value) {
+        assert(std::isfinite(value));
+        accumulate(value, false);
+    }
+
+    void operator+=(KumaKSmallestReal value) requires std::same_as<T, double> { accumulate(value.value, false); }
+    void operator-=(KumaKSmallestReal value) requires std::same_as<T, double> { accumulate(value.value, true); }
+    void operator+=(T value) { accumulate(value, false); }
+    void operator-=(T value) { accumulate(value, true); }
+
+    void operator+=(const ExactBinaryFloatSum& other) { combine(other, false); }
+    void operator-=(const ExactBinaryFloatSum& other) { combine(other, true); }
+    friend ExactBinaryFloatSum operator-(ExactBinaryFloatSum left, const ExactBinaryFloatSum& right) {
+        left -= right;
+        return left;
+    }
+    bool operator==(const ExactBinaryFloatSum&) const = default;
+    bool is_negative() const { return words_.back() >> 63; }
+
+    bool operator<(const ExactBinaryFloatSum& other) const noexcept {
+        const bool negative = words_.back() >> 63, other_negative = other.words_.back() >> 63;
+        if (negative != other_negative) return negative;
+        return std::lexicographical_compare(words_.rbegin(), words_.rend(), other.words_.rbegin(), other.words_.rend());
+    }
+
+    T value(const char* overflow_message = std::same_as<T, double> ? "k_smallest_sum: sum does not fit in f64" :
+                                                                  "k_smallest_sum: sum does not fit in ld") const {
+        auto magnitude = words_;
+        const bool negative = is_negative();
+        if (negative) {
+            bool carry = true;
+            for (auto& word : magnitude) {
+                word = ~word + carry;
+                carry = carry && word == 0;
+            }
+        }
+        int word = static_cast<int>(magnitude.size()) - 1;
+        while (word >= 0 && magnitude[word] == 0) --word;
+        if (word < 0) return 0;
+        const int highest = 64 * word + std::bit_width(magnitude[word]) - 1;
+        auto overflow = [overflow_message] {
+            throw overflow_error(overflow_message);
+        };
+        if (highest >= value_bits) overflow();
+        const int shift = max(0, highest - digits + 1);
+        conditional_t<(digits < 64), uint64_t, u128> rounded = 0;
+        for (int i = highest; i >= shift; --i)
+            rounded = (rounded << 1) | bit(magnitude, i);
+        if (highest == value_bits - 1 && rounded == max_mantissa && any_below(magnitude, shift))
+            overflow();
+        if (shift > 0 && bit(magnitude, shift - 1)
+                && ((rounded & 1) || any_below(magnitude, shift - 1)))
+            ++rounded;
+        const T result = std::ldexp(static_cast<T>(rounded), shift + unit_exponent);
+        return negative ? -result : result;
+    }
+};
+
+using ExactBinary64Sum = ExactBinaryFloatSum<double>;
+
+template<class T, class Sum = conditional_t<std::same_as<T, KumaKSmallestReal>, ExactBinary64Sum, T>>
+class KSmallestSumStorage {
+    static constexpr bool kuma_real = std::same_as<T, ac_detail::algorithm::KumaKSmallestReal>;
+    size_t k_;
+    multiset<T> small_, large_;
+    Sum sum_{};
+
+    // 全 small_ <= 全 large_ を保ったまま、small_ の個数だけを調整する。
+    void rebalance() {
+        while (small_.size() > k_) {
+            auto it = std::prev(small_.end());
+            sum_ -= *it;
+            if constexpr (kuma_real) large_.insert(small_.extract(it));
+            else {
+                large_.insert(*it);
+                small_.erase(it);
+            }
+        }
+        while (small_.size() < k_ && !large_.empty()) {
+            auto it = large_.begin();
+            sum_ += *it;
+            if constexpr (kuma_real) small_.insert(large_.extract(it));
+            else {
+                small_.insert(*it);
+                large_.erase(it);
+            }
+        }
+    }
+
+public:
+    /// 小さい方から選ぶ個数を `k>=0` に固定して空の集合を作る。
+    explicit KSmallestSumStorage(int k) : k_(static_cast<size_t>(k)) {
+        if (k < 0) throw invalid_argument("KSmallestSum: k must be non-negative");
+    }
+
+    /// 重複を含めた全要素数を返す。
+    size_t size() const { return small_.size() + large_.size(); }
+
+    /// 小さい方から `min(k,size())` 個の和を返す。空集合と `k=0` は0。
+    auto sum() const {
+        if constexpr (std::same_as<Sum, T>) return sum_;
+        else return sum_.value();
+    }
+
+    /// 小さい方から `k` 番目の値。`k=0` または要素数不足なら nullopt。
+    optional<T> kth() const {
+        if (k_ == 0 || small_.size() < k_) return nullopt;
+        return *small_.rbegin();
+    }
+
+    /// 値を1個追加する。重複・負数も扱う。
+    void insert(const T& value) {
+        if (!small_.empty() && !(*small_.rbegin() < value)) {
+            small_.insert(value);
+            sum_ += value;
+        } else {
+            large_.insert(value);
+        }
+        rebalance();
+    }
+
+    /// 等しい値を1個だけ削除して true。不在なら変更せず false。
+    bool erase_one(const T& value) {
+        auto it = small_.find(value);
+        if (it != small_.end()) {
+            sum_ -= *it;
+            small_.erase(it);
+        } else {
+            it = large_.find(value);
+            if (it == large_.end()) return false;
+            large_.erase(it);
+        }
+        rebalance();
+        return true;
+    }
+};
+
+template<class T>
+class CheckedKSmallestSumAs {
+    static constexpr bool real = std::same_as<T, double>;
+    static constexpr bool extended = std::same_as<T, long double>;
+    static constexpr bool wide = std::same_as<T, i128> || std::same_as<T, u128>;
+    using Key = conditional_t<real, KumaKSmallestReal, conditional_t<wide || extended, T, i128>>;
+    using Storage = conditional_t<wide, KSmallestSumStorage<Key, ExactInt128Sum<T>>,
+                    conditional_t<extended, KSmallestSumStorage<Key, ExactBinaryFloatSum<T>>,
+                                  KSmallestSumStorage<Key>>>;
+    Storage values_;
+
+    static Key key(T value) {
+        if constexpr (real || extended) {
+            if (!std::isfinite(value)) throw domain_error("k_smallest_sum: value must be finite");
+            return Key{value};
+        } else return value;
+    }
+
+    static int checked_count(ll count) {
+        if (count < 0 || count > numeric_limits<int>::max())
+            throw out_of_range("k_smallest_sum: k must be in [0, INT_MAX]");
+        return static_cast<int>(count);
+    }
+
+public:
+    explicit CheckedKSmallestSumAs(ll count) : values_(checked_count(count)) {}
+
+    void insert(T value) {
+        if (values_.size() == static_cast<unsigned long long>(numeric_limits<ll>::max()))
+            throw length_error("k_smallest_sum: too many elements");
+        values_.insert(key(value));
+    }
+
+    bool erase_one(T value) { return values_.erase_one(key(value)); }
+    ll size() const { return static_cast<ll>(values_.size()); }
+
+    T sum() const {
+        if constexpr (real || extended || wide) return values_.sum();
+        else {
+            const i128 total = values_.sum();
+            if (total < numeric_limits<T>::min() || total > numeric_limits<T>::max()) {
+                if constexpr (std::same_as<T, unsigned int>)
+                    throw overflow_error("k_smallest_sum: sum does not fit in u32");
+                if constexpr (std::same_as<T, unsigned long long>)
+                    throw overflow_error("k_smallest_sum: sum does not fit in u64");
+                throw overflow_error(std::same_as<T, int> ? "k_smallest_sum: sum does not fit in i32" :
+                                                           "k_smallest_sum: sum does not fit in i64");
+            }
+            return static_cast<T>(total);
+        }
+    }
+
+    pair<bool, T> kth() const {
+        const auto value = try_kth();
+        return {value.has_value(), value.value_or(T{})};
+    }
+
+    optional<T> try_kth() const {
+        const auto value = values_.kth();
+        if (!value) return nullopt;
+        if constexpr (real) return value->value;
+        else return static_cast<T>(*value);
+    }
+};
+
+using CheckedKSmallestSum = CheckedKSmallestSumAs<ll>;
+
+}  // namespace ac_detail::algorithm
 
 // @acf fn mul_mod — (ll a, ll b, ll m) -> ll / (Mint a, b) -> Mint — mod 上の掛け算
 
@@ -406,6 +697,21 @@ constexpr ll wrap1(ll x, ll n) {
     if (n <= 0) throw invalid_argument("wrap1: n must be positive");
     const ll r = x % n;
     return r <= 0 ? r + n : r;
+}
+
+namespace ac_detail {
+template<bool OneBased, class Result, class X, class Period>
+constexpr Result kuma_wrap(X x, Period n) {
+    if (n <= 0) throw invalid_argument(OneBased ? "wrap1: n must be positive" : "wrap0: n must be positive");
+    const auto period = static_cast<u128>(n);
+    const auto bits = static_cast<u128>(x);
+    bool negative = false;
+    if constexpr (numeric_limits<X>::is_signed) negative = x < 0;
+    auto remainder = (negative ? u128{0} - bits : bits) % period;
+    if (negative && remainder != 0) remainder = period - remainder;
+    if constexpr (OneBased) if (remainder == 0) remainder = period;
+    return static_cast<Result>(remainder);
+}
 }
 
 namespace ac_detail::int128_io {
@@ -671,6 +977,12 @@ class recursive_callable {
     }
 };
 
+struct memo_value_hash {
+    template<class T>
+    size_t operator()(const T& value) const { return hash<T>{}(value); }
+};
+
+template<class ValueHash = memo_value_hash>
 struct memo_tuple_hash {
     /// 引数tupleをunordered_map用のハッシュ値へ変換する。
     template <class... Ts>
@@ -678,7 +990,7 @@ struct memo_tuple_hash {
         size_t seed = 0;
         apply(
             [&](const auto&... values) {
-                ((seed ^= hash<decay_t<decltype(values)>>{}(values) +
+                ((seed ^= ValueHash{}(values) +
                            0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2)),
                  ...);
             },
@@ -687,17 +999,17 @@ struct memo_tuple_hash {
     }
 };
 
-template <class F, class Signature>
+template <class F, class Signature, class ValueHash = memo_value_hash>
 class memoized;
 
-template <class F, class R, class... Args>
-class memoized<F, R(Args...)> {
+template <class F, class ValueHash, class R, class... Args>
+class memoized<F, R(Args...), ValueHash> {
     static_assert(!is_void_v<R>, "memoize requires a non-void return type");
     static_assert(is_copy_constructible_v<R>, "memoize requires a copyable return type");
 
     using key_type = tuple<decay_t<Args>...>;
     F function_;
-    unordered_map<key_type, R, memo_tuple_hash> cache_;
+    unordered_map<key_type, R, memo_tuple_hash<ValueHash>> cache_;
 
    public:
     /// メモ化対象の関数オブジェクトを登録する。
@@ -2047,14 +2359,20 @@ bool kuma_extreme_update(Target&& target, const U& candidate) {
     const T& current = target;
     if (!(Maximum ? current < candidate : candidate < current)) return false;
     const char* operation = Maximum ? "chmax" : "chmin";
-    if constexpr ((same_as<T, int> || same_as<T, ll>) && is_floating_point_v<U>) {
+    if constexpr ((is_integral_v<T> || same_as<T, i128> || same_as<T, u128>) && is_floating_point_v<U>) {
         const auto truncated = std::trunc(candidate);
-        const auto limit = std::ldexp(1.0, numeric_limits<T>::digits);
-        if (!std::isfinite(truncated) || truncated < -limit || truncated >= limit)
+        const auto upper = std::ldexp(U{1}, numeric_limits<T>::digits);
+        const auto lower = numeric_limits<T>::is_signed ? -upper : U{0};
+        if (!std::isfinite(truncated) || truncated < lower || truncated >= upper)
             throw overflow_error(string(operation) + ": candidate does not fit the destination type");
         target = static_cast<T>(truncated);
     } else if constexpr ((same_as<T, int> || same_as<T, ll>) && is_integral_v<U>) {
         target = narrow_kuma_update<T>(candidate, operation);
+    } else if constexpr (is_floating_point_v<T> && is_floating_point_v<U> && !same_as<T, U>) {
+        if (std::isfinite(candidate)
+            && (candidate < numeric_limits<T>::lowest() || candidate > numeric_limits<T>::max()))
+            throw overflow_error(string(operation) + ": candidate does not fit the destination type");
+        target = static_cast<T>(candidate);
     } else {
         target = static_cast<T>(candidate);
     }
@@ -2063,7 +2381,12 @@ bool kuma_extreme_update(Target&& target, const U& candidate) {
 
 template<class T>
 void kuma_delta_update(T& total, const T& old_value, const T& new_value) {
-    if constexpr (is_integral_v<T>) {
+    if constexpr (same_as<T, i128> || same_as<T, u128>) {
+        algorithm::ExactInt128Sum<T> updated(total);
+        updated += new_value;
+        updated -= old_value;
+        total = updated.value("delta_update: result does not fit the destination type");
+    } else if constexpr (is_integral_v<T>) {
         total = narrow_kuma_update<T>(static_cast<i128>(total) + new_value - old_value, "delta_update");
     } else {
         ::delta_update(total, old_value, new_value);
@@ -2233,8 +2556,8 @@ constexpr bool all_equal(const First& first, const Rest&... rest) {
 template <class First, class... Rest>
 constexpr bool same_parity(const First& first, const Rest&... rest) {
     constexpr bool valid =
-        is_integral_v<ac_detail::io::remove_cvref_t<First>> &&
-        (is_integral_v<ac_detail::io::remove_cvref_t<Rest>> && ...);
+        numeric_limits<ac_detail::io::remove_cvref_t<First>>::is_integer &&
+        (numeric_limits<ac_detail::io::remove_cvref_t<Rest>>::is_integer && ...);
     static_assert(valid, "same_parity requires integral values");
 
     if constexpr (valid) {
@@ -2701,10 +3024,11 @@ inline str base_convert(string_view s, const map<char, int>& digit_map) {
 
 namespace ac_detail::radix {
 template<class T>
+requires ((std::integral<T> || std::same_as<T, i128> || std::same_as<T, u128>) && !std::same_as<T, bool>)
 str checked_digit_map_convert(string_view s, const map<char, T>& digit_map) {
     map<char, int> narrowed;
     for (const auto& [symbol, digit] : digit_map) {
-        if (digit < 0 || std::cmp_greater(digit, digit_map.size()) || digit >= numeric_limits<int>::max() / 10)
+        if (digit < 0 || static_cast<u128>(digit) > digit_map.size() || digit >= numeric_limits<int>::max() / 10)
             throw invalid_argument("base_convert: digit_map values must be consecutive from 0 or 1");
         narrowed.emplace(symbol, static_cast<int>(digit));
     }
@@ -3587,16 +3911,20 @@ concept PrefixScanScalar = std::same_as<T, int> || std::same_as<T, long long>
 }  // namespace ac_detail
 
 namespace ac_detail {
-template<class T, class A, class F>
-vector<A> prefix_scan_values(const vector<T>& a, A initial, F&& op) {
+template<class T, class R, class A, class F>
+vector<A> prefix_scan_range(const R& a, std::size_t size, A initial, F&& op) {
     vector<A> result;
-    result.reserve(a.size() + 1);
+    result.reserve(size + 1);
     result.push_back(initial);
     for (const T value : a) {
         initial = std::invoke(op, A(initial), T(value));
         result.push_back(initial);
     }
     return result;
+}
+template<class T, class A, class F>
+vector<A> prefix_scan_values(const vector<T>& a, A initial, F&& op) {
+    return prefix_scan_range<T>(a, a.size(), initial, std::forward<F>(op));
 }
 }
 
@@ -3752,17 +4080,25 @@ void add_assign(Out& out, const In& in) {
         auto in_it = std::begin(in);
         const auto out_end = std::end(out);
         const auto in_end = std::end(in);
-        for (; out_it != out_end && in_it != in_end; ++out_it, ++in_it)
-            add_assign<Checked>(*out_it, *in_it);
+        for (; out_it != out_end && in_it != in_end; ++out_it, ++in_it) {
+            if constexpr (Checked && std::same_as<element_t<Out>, bool>) {
+                // The result stores bools in vector<bool>, whose iterator yields a proxy.
+                const bool value = *in_it;
+                *out_it = static_cast<bool>(*out_it) || value;
+            } else {
+                add_assign<Checked>(*out_it, *in_it);
+            }
+        }
 #ifdef LOCAL
         assert(out_it == out_end && in_it == in_end);
 #endif
-    } else if constexpr (Checked && std::is_integral_v<bare_t<Out>>) {
+    } else if constexpr (Checked && numeric_limits<bare_t<Out>>::is_integer
+                         && !std::same_as<bare_t<Out>, bool>) {
         using Element = bare_t<Out>;
-        const i128 sum = static_cast<i128>(out) + static_cast<i128>(in);
-        if (sum < numeric_limits<Element>::min() || sum > numeric_limits<Element>::max())
+        Element sum;
+        if (__builtin_add_overflow(out, in, &sum))
             throw overflow_error("axis_sum: intermediate value does not fit the element type");
-        out = static_cast<Element>(sum);
+        out = sum;
     } else {
         out += in;
     }
@@ -4014,11 +4350,14 @@ namespace ac_detail {
 enum class KumaStatistic { mean, variance, stddev };
 
 template<KumaStatistic Statistic, class Range>
-double kuma_statistic(const Range& values, const char* operation) {
+auto kuma_statistic(const Range& values, const char* operation) {
     const auto first = std::begin(values);
+    using Element = remove_cvref_t<decltype(*first)>;
+    using Result = conditional_t<is_same_v<Element, long double>, long double, double>;
+    constexpr bool wide = std::same_as<Element, i128> || std::same_as<Element, u128>;
+    constexpr bool integer = is_integral_v<Element> || wide;
     if (first == std::end(values))
         throw invalid_argument(string(operation) + ": expected a nonempty sequence");
-    using Element = remove_cvref_t<decltype(*first)>;
     const Element origin = *first;
     long double scale = 1;
     if constexpr (is_floating_point_v<Element>) {
@@ -4027,12 +4366,14 @@ double kuma_statistic(const Range& values, const char* operation) {
             if (!std::isfinite(value)) throw invalid_argument(string(operation) + ": expected finite values");
             scale = std::max(scale, std::abs(static_cast<long double>(value)));
         }
-        if (scale == 0) return 0;
+        if (scale == 0) return Result{0};
     }
     auto centered = [&](Element value) -> long double {
-        if constexpr (is_integral_v<Element>) {
-            // Subtract in integer arithmetic so neighboring i64 values stay distinct.
-            return static_cast<long double>(static_cast<i128>(value) - origin);
+        if constexpr (integer) {
+            // The magnitude fits u128 even across the full signed range.
+            const auto x = static_cast<u128>(value), anchor = static_cast<u128>(origin);
+            return value < origin ? -static_cast<long double>(anchor - x)
+                                  : static_cast<long double>(x - anchor);
         } else {
             if constexpr (Statistic != KumaStatistic::mean) {
                 const long double x = value, anchor = origin;
@@ -4045,13 +4386,14 @@ double kuma_statistic(const Range& values, const char* operation) {
 
     size_t count = 0;
     long double result;
-    if constexpr (Statistic == KumaStatistic::mean && is_integral_v<Element>) {
-        i128 sum = 0;
+    if constexpr (Statistic == KumaStatistic::mean && integer) {
+        conditional_t<wide, algorithm::ExactInt128Sum<Element>, i128> sum{};
         for (const auto value : values) {
             sum += value;
             ++count;
         }
-        result = static_cast<long double>(sum) / count;
+        if constexpr (wide) result = sum.to_long_double() / count;
+        else result = static_cast<long double>(sum) / count;
     } else {
         long double sum = 0;
         for (const auto value : values) {
@@ -4074,9 +4416,10 @@ double kuma_statistic(const Range& values, const char* operation) {
                 result = (variance * scale) * scale;
         }
     }
-    if (!std::isfinite(result) || std::abs(result) > numeric_limits<double>::max())
-        throw overflow_error(string(operation) + ": result does not fit in f64");
-    return static_cast<double>(result);
+    if (!std::isfinite(result) || std::abs(result) > numeric_limits<Result>::max())
+        throw overflow_error(string(operation) + ": result does not fit in " +
+                             (is_same_v<Result, long double> ? "ld" : "f64"));
+    return static_cast<Result>(result);
 }
 }  // namespace ac_detail
 
@@ -4205,23 +4548,38 @@ ll count_all(const Range& input, const Value& target) {
 
 namespace ac_detail::nested_sum {
 template<class T>
-T narrow_kuma_reduction(i128 value, const char* operation) {
-    if (value < numeric_limits<T>::min() || value > numeric_limits<T>::max())
-        throw overflow_error(string(operation) + ": result does not fit the element type");
-    return static_cast<T>(value);
-}
+constexpr bool kuma_integer = is_integral_v<T> || std::same_as<T, i128> || std::same_as<T, u128>;
 
 template<class T, class Leaf>
 T kuma_sum_cast(const Leaf& value) {
-    if constexpr (is_integral_v<T> && is_floating_point_v<Leaf>) {
+    if constexpr (kuma_integer<T> && is_floating_point_v<Leaf>) {
         const auto integral = std::trunc(value);
-        const auto limit = std::ldexp(1.0, numeric_limits<T>::digits);
-        if (!std::isfinite(integral) || integral < -limit || integral >= limit)
+        const auto upper = std::ldexp(Leaf{1}, numeric_limits<T>::digits);
+        const auto lower = numeric_limits<T>::is_signed ? -upper : Leaf{0};
+        if (!std::isfinite(integral) || integral < lower || integral >= upper)
             throw overflow_error("sum_as: leaf does not fit the requested type");
-    } else if constexpr (is_integral_v<T> && is_integral_v<Leaf>) {
-        return narrow_kuma_reduction<T>(value, "sum_as");
+    } else if constexpr (kuma_integer<T> && kuma_integer<Leaf>) {
+        T converted;
+        if (__builtin_add_overflow(value, 0, &converted))
+            throw overflow_error("sum_as: leaf does not fit the requested type");
+        return converted;
     }
     return static_cast<T>(value);
+}
+
+template<bool Product, class T>
+void kuma_accumulate(T& accumulator, const T& next, const char* operation) {
+    if constexpr (kuma_integer<T>) {
+        T result;
+        const bool overflow = Product ? __builtin_mul_overflow(accumulator, next, &result)
+                                      : __builtin_add_overflow(accumulator, next, &result);
+        if (overflow) throw overflow_error(string(operation) + ": result does not fit the element type");
+        accumulator = result;
+    } else if constexpr (Product) {
+        accumulator *= next;
+    } else {
+        accumulator += next;
+    }
 }
 
 template<bool Product, class T, class Range, class Projection>
@@ -4231,14 +4589,7 @@ T kuma_reduce(const Range& values, Projection&& projection, const char* operatio
         if constexpr (Product) accumulator = T(1);
         for (const auto& value : values) {
             const T next = kuma_reduce<Product, T>(value, projection, operation);
-            if constexpr (is_integral_v<T>) {
-                const i128 wide = accumulator;
-                accumulator = narrow_kuma_reduction<T>(Product ? wide * next : wide + next, operation);
-            } else if constexpr (Product) {
-                accumulator *= next;
-            } else {
-                accumulator += next;
-            }
+            kuma_accumulate<Product>(accumulator, next, operation);
         }
         return accumulator;
     } else {
@@ -5026,6 +5377,44 @@ template <class T, class Comp = less<>>
 int upper_bound_idx(const vector<T>& a, const T& x, Comp comp = {}) {
     return ac_detail::checked_range_index(upper_bound(a.begin(), a.end(), x, comp) - a.begin());
 }
+namespace ac_detail {
+template <class T>
+T boundary_midpoint(T left, T right) {
+    if constexpr (std::integral<T>) {
+        return std::midpoint(left, right);
+    } else {
+        // Unsigned subtraction represents even the full signed i128 span.
+        const auto a = static_cast<u128>(left);
+        const auto b = static_cast<u128>(right);
+        return left <= right ? left + static_cast<T>((b - a) / 2)
+                             : left - static_cast<T>((a - b) / 2);
+    }
+}
+
+template <class T, class Pred>
+T binsearch_endpoints(T ok, T ng, Pred&& check) {
+    while (true) {
+        const T mid = boundary_midpoint(ok, ng);
+        if (mid == ok || mid == ng) return ok;
+        (check(mid) ? ok : ng) = mid;
+    }
+}
+
+template <bool First, class T, class Pred>
+T find_boundary(T l, T r, Pred&& pred) {
+    if (l > r)
+        throw std::invalid_argument(First ? "first_true: l must be <= r" : "last_true: l must be <= r");
+    T lo = l, hi = r;
+    while (lo < hi) {
+        const T mid = boundary_midpoint(lo, hi);
+        if (std::invoke(pred, T{mid}) == First) hi = mid;
+        else lo = mid + 1;
+    }
+    if constexpr (First) return lo;
+    else return lo == l ? r : lo - 1;
+}
+}  // namespace ac_detail
+
 // @acf fn binsearch — (ll ok, ll ng, Pred check) -> ll — 答えの二分探索（ok 側を残す）
 
 /// 単調な判定の真側を残し、真偽の境界を求める。
@@ -5043,12 +5432,7 @@ int upper_bound_idx(const vector<T>& a, const T& x, Comp comp = {}) {
 /// 呼び分け: binsearch(ok,ng,check)の順。std::binary_searchによる配列の存在判定とは異なります。
 template <class Pred>
 ll binsearch(ll ok, ll ng, Pred check) {
-    while (true) {
-        const ll mid = std::midpoint(ok, ng);
-        if (mid == ok || mid == ng) break;
-        (check(mid) ? ok : ng) = mid;
-    }
-    return ok;
+    return ac_detail::binsearch_endpoints(ok, ng, check);
 }
 
 namespace ac_detail {
@@ -5067,14 +5451,7 @@ concept boundary_predicate = requires(Pred& pred, ll x) {
 template <ac_detail::boundary_endpoint L, ac_detail::boundary_endpoint R,
           ac_detail::boundary_predicate Pred>
 ll first_true(L l, R r, Pred&& pred) {
-    ll lo = l, hi = r;
-    if (lo > hi) throw std::invalid_argument("first_true: l must be <= r");
-    while (lo < hi) {
-        const ll mid = std::midpoint(lo, hi);
-        if (std::invoke(pred, ll{mid})) hi = mid;
-        else lo = mid + 1;
-    }
-    return lo;
+    return ac_detail::find_boundary<true>(static_cast<ll>(l), static_cast<ll>(r), pred);
 }
 
 // @acf fn last_true — (ll l, ll r, Pred pred) -> ll — 真→偽の最後の値
@@ -5083,14 +5460,7 @@ ll first_true(L l, R r, Pred&& pred) {
 template <ac_detail::boundary_endpoint L, ac_detail::boundary_endpoint R,
           ac_detail::boundary_predicate Pred>
 ll last_true(L l, R r, Pred&& pred) {
-    ll lo = l, hi = r;
-    if (lo > hi) throw std::invalid_argument("last_true: l must be <= r");
-    while (lo < hi) {
-        const ll mid = std::midpoint(lo, hi);
-        if (std::invoke(pred, ll{mid})) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo == l ? static_cast<ll>(r) : lo - 1;
+    return ac_detail::find_boundary<false>(static_cast<ll>(l), static_cast<ll>(r), pred);
 }
 
 // @acf fn ceil_div — (ll a, ll b) -> ll — 負数対応の切り上げ除算
@@ -5141,6 +5511,35 @@ inline ll floor_div(ll a, ll b) {
     const ll r = a % b;
     return q - (r != 0 && ((r > 0) != (b > 0)));
 }
+
+namespace ac_detail {
+template<bool Ceiling, class Result, class A, class B>
+Result kuma_rounded_division(A a, B b) {
+    const char* name = Ceiling ? "ceil_div" : "floor_div";
+    if (b == 0) throw invalid_argument(string(name) + ": division by zero");
+    const auto is_negative = []<class T>(T value) {
+        if constexpr (numeric_limits<T>::is_signed) return value < 0;
+        return false;
+    };
+    const auto magnitude = [is_negative](auto value) -> u128 {
+        const auto bits = static_cast<u128>(value);
+        return is_negative(value) ? u128{0} - bits : bits;
+    };
+    const auto numerator = magnitude(a), denominator = magnitude(b);
+    const bool negative = is_negative(a) != is_negative(b);
+    auto quotient = numerator / denominator;
+    if (numerator % denominator != 0 && Ceiling != negative) ++quotient;
+
+    constexpr auto maximum = static_cast<u128>(numeric_limits<Result>::max());
+    if constexpr (numeric_limits<Result>::is_signed) {
+        if (negative && quotient == maximum + 1) return numeric_limits<Result>::min();
+    }
+    if (quotient > maximum) throw overflow_error(string(name) + ": result does not fit in the result type");
+    const auto value = static_cast<Result>(quotient);
+    if constexpr (numeric_limits<Result>::is_signed) return negative ? -value : value;
+    return value;
+}
+}  // namespace ac_detail
 
 // @acf fn compress — (vector<T>& a) -> bool — 座標圧縮して 0..k-1 に書き換え。常に true
 
@@ -5254,6 +5653,147 @@ swap_key_value(const R& values) {
 }
 
 namespace ac_detail::algorithm {
+
+class RollingHashStorage {
+    static constexpr ull modulus_ = (1ULL << 61) - 1;
+
+    ull base_;
+    vector<ull> hash_;
+    vector<ull> powers_;
+
+    /// 61bit法による剰余加算を行う内部処理。
+    static ull add_mod(ull left, ull right) {
+        ull result = left + right;
+        if (result >= modulus_) result -= modulus_;
+        return result;
+    }
+
+    /// 61bit法による剰余減算を行う内部処理。
+    static ull sub_mod(ull left, ull right) {
+        return left >= right ? left - right : modulus_ - (right - left);
+    }
+
+    /// 61bit法による剰余乗算を行う内部処理。
+    static ull mul_mod(ull left, ull right) {
+        const u128 product = static_cast<u128>(left) * right;
+        ull result = static_cast<ull>(product >> 61) +
+                     static_cast<ull>(product & modulus_);
+        result = (result >> 61) + (result & modulus_);
+        if (result >= modulus_) result -= modulus_;
+        return result;
+    }
+
+public:
+    static constexpr ull modulus = modulus_;
+    static constexpr ull default_base = 1'000'000'007ULL;
+
+    /// `value` を前処理し、区間ハッシュを取得できるようにする。
+    explicit RollingHashStorage(string_view value, ull base = default_base)
+        : base_(base), hash_(value.size() + 1), powers_(value.size() + 1, 1) {
+        assert(2 <= base_ && base_ < modulus_);
+        for (int i = 0; i < sz(value); ++i) {
+            const ull code = static_cast<unsigned char>(value[i]) + 1;
+            hash_[i + 1] = add_mod(mul_mod(hash_[i], base_), code);
+            powers_[i + 1] = mul_mod(powers_[i], base_);
+        }
+    }
+
+    /// 前処理した文字列の長さを返す。
+    int size() const { return sz(hash_) - 1; }
+
+    /// 半開区間 `[left,right)` のハッシュ値を返す。
+    ull get(int left, int right) const {
+        assert(0 <= left && left <= right && right <= size());
+        return sub_mod(hash_[right], mul_mod(hash_[left], powers_[right - left]));
+    }
+
+    /// 文字列全体のハッシュ値を返す。
+    ull whole() const { return get(0, size()); }
+
+    /// 2つの半開区間が同じ文字列かハッシュで比較する。
+    bool equal(int left, int right, const RollingHashStorage& other,
+               int other_left, int other_right) const {
+        assert(0 <= left && left <= right && right <= size());
+        assert(0 <= other_left && other_left <= other_right &&
+               other_right <= other.size());
+        return right - left == other_right - other_left &&
+               base_ == other.base_ && get(left, right) == other.get(other_left, other_right);
+    }
+};
+
+template<class Result>
+class CheckedRollingHashAs {
+    template<class> friend class CheckedRollingHashAs;
+    RollingHashStorage hash_;
+
+    static string_view checked_text(string_view text) {
+        if (text.size() >= static_cast<size_t>(numeric_limits<int>::max()))
+            throw length_error("rolling_hash: string too long");
+        return text;
+    }
+
+    template<class Base> requires numeric_limits<Base>::is_integer
+    static ull checked_base(Base base) {
+        if (base < 2 || base >= RollingHashStorage::modulus)
+            throw out_of_range("rolling_hash: base must be in [2, 2^61 - 1)");
+        return static_cast<ull>(base);
+    }
+
+    void check_bounds(ll left, ll right) const {
+        if (left < 0 || left > right || right > size())
+            throw out_of_range("rolling_hash: invalid interval");
+    }
+
+public:
+    template<class Base = ll> requires numeric_limits<Base>::is_integer
+    explicit CheckedRollingHashAs(string_view text, Base base = RollingHashStorage::default_base)
+        : hash_(checked_text(text), checked_base(base)) {}
+
+    int size() const { return hash_.size(); }
+    Result whole() const { return static_cast<Result>(hash_.whole()); }
+
+    Result get(ll left, ll right) const {
+        check_bounds(left, right);
+        return static_cast<Result>(hash_.get(static_cast<int>(left), static_cast<int>(right)));
+    }
+
+    template<class OtherResult>
+    bool equal(ll left, ll right, const CheckedRollingHashAs<OtherResult>& other,
+               ll other_left, ll other_right) const {
+        check_bounds(left, right);
+        other.check_bounds(other_left, other_right);
+        return hash_.equal(static_cast<int>(left), static_cast<int>(right), other.hash_,
+                           static_cast<int>(other_left), static_cast<int>(other_right));
+    }
+};
+
+using CheckedRollingHash = CheckedRollingHashAs<ll>;
+
+template<bool Closed, bool CheckNaN, class T, class R>
+vector<pair<T, T>> merge_interval_pairs(const R& intervals) {
+    vector<pair<T, T>> sorted;
+    for (const auto& [l, r] : intervals) {
+        if constexpr (CheckNaN && std::floating_point<T>) {
+            if (std::isnan(l) || std::isnan(r))
+                throw invalid_argument("merge_intervals: NaN endpoint");
+        }
+        if (r < l)
+            throw invalid_argument("merge_intervals: l must not exceed r");
+        if constexpr (!Closed) {
+            if (l == r) continue;
+        }
+        sorted.emplace_back(l, r);
+    }
+    sort(ALL(sorted));
+    vector<pair<T, T>> result;
+    for (const auto& [l, r] : sorted) {
+        if (result.empty() || result.back().second < l)
+            result.emplace_back(l, r);
+        else
+            chmax(result.back().second, r);
+    }
+    return result;
+}
 
 template <class R>
 using range_value_t = decay_t<decltype(*std::begin(declval<const R&>()))>;
@@ -5470,7 +6010,7 @@ int rfind(const R& values, const V& target) {
 template <class R>
 int mex(const R& values) {
     using T = ac_detail::algorithm::range_value_t<R>;
-    static_assert(is_integral_v<T>, "mex requires an integral range");
+    static_assert(numeric_limits<T>::is_integer, "mex requires an integral range");
     static_assert(!is_same_v<remove_cv_t<T>, bool>,
                   "mex does not accept bool ranges");
 
@@ -5481,11 +6021,9 @@ int mex(const R& values) {
     const int limit = static_cast<int>(copied.size());
     vector<char> present(limit + 1, false);
     for (const T& raw : copied) {
-        if constexpr (is_signed_v<T>) {
-            if (raw < 0 || raw > static_cast<T>(limit)) continue;
-        } else {
-            if (raw > static_cast<make_unsigned_t<T>>(limit)) continue;
-        }
+        if constexpr (numeric_limits<T>::is_signed)
+            if (raw < 0) continue;
+        if (static_cast<u128>(raw) > static_cast<u128>(limit)) continue;
         present[static_cast<int>(raw)] = true;
     }
     for (int candidate = 0; candidate <= limit; ++candidate) {
@@ -7959,9 +8497,11 @@ auto unique_stable(R&& values) {
     return unique_by(std::forward<R>(values), [](const auto& value) { return ranges::range_value_t<R>(value); });
 }
 
-namespace ac_detail {
+// @acf fn count_by — (range, key) -> map<K,ll> — キーごとの個数を数える
+/// keyを各要素に1回適用し、キーごとの個数を返す。キーは厳密弱順序が必要。浮動小数点・tuple・pair・Kuma構造体内の非有限値は例外。未知のC++型は内部を検査しない。Kuma構造体の参照フィールドを含むキーは未対応。
+/// 時間O(N log N)、追加メモリO(K)。Kは異なるキーの数。
 template <ranges::input_range R, class F>
-auto count_by_impl(R&& values, F& key) {
+auto count_by(R&& values, F key) {
     using K = std::decay_t<std::invoke_result_t<F&, ranges::range_reference_t<R>>>;
     static_assert(ac_detail::kuma_record_fields_own_values<K>(), "count_by requires owning Kuma record keys");
     map<K, ll> out;
@@ -7973,21 +8513,28 @@ auto count_by_impl(R&& values, F& key) {
     return out;
 }
 
+// @acf fn sum_by_key — (const range&, key, value) -> map<K,V> — キーごとに変換した値を足す
+/// 各要素にキー関数、値関数の順で1回ずつ適用し、キーごとの合計を返す。空入力では空のmapを返す。
+/// 値関数はbool以外の整数型・浮動小数点型を返すこと。合計は同じ型で保持し、途中の整数の合計が型の範囲を超えたらoverflow_error。
+/// キーに含まれる浮動小数点の非有限値は値関数を呼ぶ前に例外。検査対象はcount_byと同じ。
+/// N個の要素とK種類のキーについて、比較・コピー・関数呼び出しの費用を除き時間O(N log(K+1)+N+1)、追加メモリO(K+1)。
 template <class R, class Key, class Value>
     requires ranges::input_range<const R>
-auto sum_by_key_impl(const R& values, Key& key, Value& project) {
+auto sum_by_key(const R& values, Key key, Value project) {
     using Ref = ranges::range_reference_t<const R>;
     using K = std::decay_t<std::invoke_result_t<Key&, Ref>>;
     using V = std::decay_t<std::invoke_result_t<Value&, Ref>>;
     static_assert(ac_detail::kuma_record_fields_own_values<K>(), "sum_by_key requires owning Kuma record keys");
-    static_assert(std::is_arithmetic_v<V> && !std::is_same_v<V, bool>, "sum_by_key requires numeric values other than bool");
+    constexpr bool integer = std::is_integral_v<V> || std::same_as<V, i128> || std::same_as<V, u128>;
+    static_assert((integer || std::is_floating_point_v<V>) && !std::is_same_v<V, bool>,
+                  "sum_by_key requires numeric values other than bool");
     map<K, V> out;
     for (auto&& element : values) {
         auto&& k = std::invoke(key, std::forward<decltype(element)>(element));
         ::ac_detail::validate_ordered_finite(k);
         auto& total = out[std::forward<decltype(k)>(k)];
         const V value = std::invoke(project, std::forward<decltype(element)>(element));
-        if constexpr (std::is_integral_v<V>) {
+        if constexpr (integer) {
             V next;
             if (__builtin_add_overflow(total, value, &next)) {
                 throw std::overflow_error("sum_by_key: integer overflow");
@@ -7998,26 +8545,6 @@ auto sum_by_key_impl(const R& values, Key& key, Value& project) {
         }
     }
     return out;
-}
-}  // namespace ac_detail
-
-// @acf fn count_by — (range, key) -> map<K,ll> — キーごとの個数を数える
-/// keyを各要素に1回適用し、キーごとの個数を返す。キーは厳密弱順序が必要。浮動小数点・tuple・pair・Kuma構造体内の非有限値は例外。未知のC++型は内部を検査しない。Kuma構造体の参照フィールドを含むキーは未対応。
-/// 時間O(N log N)、追加メモリO(K)。Kは異なるキーの数。
-template <ranges::input_range R, class F>
-auto count_by(R&& values, F key) {
-    return ::ac_detail::count_by_impl(std::forward<R>(values), key);
-}
-
-// @acf fn sum_by_key — (const range&, key, value) -> map<K,V> — キーごとに変換した値を足す
-/// 各要素にキー関数、値関数の順で1回ずつ適用し、キーごとの合計を返す。空入力では空のmapを返す。
-/// 値関数はbool以外の整数型・浮動小数点型を返すこと。合計は同じ型で保持し、途中の整数の合計が型の範囲を超えたらoverflow_error。
-/// キーに含まれる浮動小数点の非有限値は値関数を呼ぶ前に例外。検査対象はcount_byと同じ。
-/// N個の要素とK種類のキーについて、比較・コピー・関数呼び出しの費用を除き時間O(N log(K+1)+N+1)、追加メモリO(K+1)。
-template <class R, class Key, class Value>
-    requires ranges::input_range<const R>
-auto sum_by_key(const R& values, Key key, Value project) {
-    return ::ac_detail::sum_by_key_impl(values, key, project);
 }
 
 // @acf fn partition_vec — (range, pred) -> pair<vector<T>,vector<T>> — 条件で2つに分ける
