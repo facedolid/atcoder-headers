@@ -27,6 +27,10 @@
 #include <variant>
 #include <vector>
 
+#ifdef kuma_gen_struct_format
+#include "kuma_struct_format.hpp"
+#endif
+
 namespace debug {
 
 inline constexpr std::size_t TRACE_MAX_ELEMENTS = 100;
@@ -314,9 +318,14 @@ template <typename T>
 void trace_print(std::ostream& os, T&& value) {
     using U = std::remove_cvref_t<T>;
 
+#ifdef kuma_gen_struct_format
+    if constexpr (::kuma_struct_format::describes_any<T>())
+        ::kuma_struct_format::write(os, value, true);
+    else
+#endif
     if constexpr (std::is_same_v<U, std::nullptr_t>) {
         os << "nullptr";
-    } else if constexpr (std::is_same_v<U, bool>) {
+    } else if constexpr (std::is_same_v<U, bool> || std::is_same_v<U, std::vector<bool>::reference>) {
         os << (value ? "true" : "false");
     } else if constexpr (std::is_same_v<U, char>) {
         if (value == 0) {
@@ -402,6 +411,8 @@ void trace_print(std::ostream& os, T&& value) {
         trace_print_tuple_impl(
             os, value, std::make_index_sequence<std::tuple_size_v<U>>{});
         os << ')';
+    } else if constexpr (requires { kuma_fields(value); }) {
+        trace_print(os, kuma_fields(value));
     } else if constexpr (MapLike<T>) {
         os << '[';
         trace_print_map_like(os, value);
@@ -412,8 +423,10 @@ void trace_print(std::ostream& os, T&& value) {
         os << ']';
     } else if constexpr (Streamable<T>) {
         os << value;
+    } else if constexpr (requires { { value.val() } -> std::integral; }) {
+        trace_print(os, value.val());
     } else {
-        os << value;
+        os << "<unprintable>";
     }
 }
 
@@ -440,17 +453,23 @@ void trace_print_all(std::ostream& os, const std::vector<std::string>& names,
 }
 
 template <typename... Args>
-/// ファイル名・行番号付きでトレースを出力する。
-void trace_impl(const char* file, int line, const char* names, Args&&... args) {
-    // 引数数と分割数を照合する。マクロ展開や比較式とテンプレートの混在は曖昧さが残る。
-    auto name_list = trace_split_names(names, false);
-    if (name_list.size() != sizeof...(Args)) name_list = trace_split_names(names);
+/// パース済みの引数名に、ファイル名と行番号を添えて出力する。
+void trace_impl_named(const char* file, int line, const std::vector<std::string>& name_list,
+                      Args&&... args) {
     std::ostringstream body;
     trace_print_all(body, name_list, std::index_sequence_for<Args...>{},
                     std::forward<Args>(args)...);
 
     std::cerr << TRACE_COLOR_BEGIN << "[TRACE " << trace_basename(file) << ':'
             << line << ']' << TRACE_COLOR_END << ' ' << body.str() << '\n';
+}
+
+template <typename... Args>
+/// ファイル名・行番号付きでトレースを出力する。
+void trace_impl(const char* file, int line, const char* names, Args&&... args) {
+    auto name_list = trace_split_names(names, false);
+    if (name_list.size() != sizeof...(Args)) name_list = trace_split_names(names);
+    trace_impl_named(file, line, name_list, std::forward<Args>(args)...);
 }
 
 template <typename Container, typename Index>

@@ -2,7 +2,15 @@
 // Library: https://github.com/facedolid/atcoder-headers
 
 #include "ac.hpp"
+#include "ac_enumeration.hpp"
+#ifndef kuma_gen_number_only
+#include "ac_matrix.hpp"
+#ifndef kuma_gen_without_matrix_elimination
+#include "ac_matrix_elimination.hpp"
+#endif
+#endif
 
+#ifndef kuma_gen_without_number_algorithms
 // 数論・組合せ・行列。アルゴリズム本体はコアから移動し、仕様は維持する。
 
 // @acf fn arith_sum — (a, d, n) -> ll / modint — 等差数列和
@@ -31,7 +39,124 @@ inline ll arith_sum(ll a, ll d, ll n) {
         ac_detail::checked_mul_i128(count, edge_sum, "arith_sum"), "arith_sum");
 }
 
+namespace ac_detail {
+template<class Count>
+u128 kuma_series_count(Count count, const char* operation) {
+    if constexpr (numeric_limits<Count>::is_signed)
+        if (count < 0) throw invalid_argument(string(operation) + ": n must be non-negative");
+    return static_cast<u128>(count);
+}
+
+template<class T>
+pair<bool, u128> kuma_series_magnitude(T value) {
+    const auto bits = static_cast<u128>(value);
+    if constexpr (numeric_limits<T>::is_signed) {
+        if (value < 0) return {true, u128{0} - bits};
+    }
+    return {false, bits};
+}
+
+template<class Result>
+Result kuma_series_result(u128 magnitude, u128 multiplier, bool negative, const char* overflow) {
+    constexpr auto maximum = static_cast<u128>(numeric_limits<Result>::max());
+    const auto limit = maximum + (negative && numeric_limits<Result>::is_signed);
+    if (magnitude > limit / multiplier) throw overflow_error(overflow);
+    const auto product = magnitude * multiplier;
+    if constexpr (numeric_limits<Result>::is_signed) {
+        if (negative) {
+            if (product == maximum + 1) return numeric_limits<Result>::min();
+            return -static_cast<Result>(product);
+        }
+    }
+    return static_cast<Result>(product);
+}
+
+template<class Result, class First, class Diff, class Count>
+Result kuma_arith_sum_integer(First first, Diff step, Count count) {
+    using Wide = algorithm::ExactInt128Sum<u128>;
+    constexpr auto overflow = "arith_sum: result does not fit in the result type";
+    const auto n = kuma_series_count(count, "arith_sum");
+    if (n == 0) return 0;
+
+    const auto [first_negative, first_magnitude] = kuma_series_magnitude(first);
+    const auto [step_negative, step_magnitude] = kuma_series_magnitude(step);
+    const bool even = n % 2 == 0;
+    const auto multiplier = even ? n / 2 : n;
+    const auto step_count = even ? n - 1 : n / 2;
+    Wide first_part(first_magnitude);
+    if (even) first_part += first_part;
+
+    constexpr auto maximum = static_cast<u128>(numeric_limits<Result>::max());
+    constexpr auto largest_magnitude = maximum + numeric_limits<Result>::is_signed;
+    // Any larger step contribution cannot fit even after cancellation.
+    Wide cap = first_part;
+    cap += largest_magnitude / multiplier;
+    Wide step_part;
+    Wide factor(step_magnitude);
+    for (auto remaining = step_count; step_magnitude != 0 && remaining != 0;) {
+        if (remaining & 1) {
+            step_part += factor;
+            if ((cap - step_part).is_negative()) throw overflow_error(overflow);
+        }
+        remaining >>= 1;
+        if (remaining != 0) {
+            factor += factor;
+            if ((cap - factor).is_negative()) throw overflow_error(overflow);
+        }
+    }
+
+    auto inner = first_negative ? Wide{} - first_part : first_part;
+    if (step_negative) inner -= step_part;
+    else inner += step_part;
+    const bool negative = inner.is_negative();
+    const auto magnitude = (negative ? Wide{} - inner : inner).value(overflow);
+    return kuma_series_result<Result>(magnitude, multiplier, negative, overflow);
+}
+
+template<class Result, class First, class Ratio, class Count>
+Result kuma_geom_sum_integer(First first, Ratio ratio, Count count) {
+    constexpr auto overflow = "geom_sum: result does not fit in the result type";
+    const auto n = kuma_series_count(count, "geom_sum");
+    if (n == 0 || first == 0) return 0;
+
+    const auto [first_negative, first_magnitude] = kuma_series_magnitude(first);
+    const auto [ratio_negative, ratio_magnitude] = kuma_series_magnitude(ratio);
+    u128 sum = 1;
+    bool sum_negative = false;
+    if (ratio_magnitude == 1) {
+        sum = ratio_negative ? n % 2 : n;
+    } else if (ratio_magnitude > 1) {
+        constexpr auto maximum = static_cast<u128>(numeric_limits<Result>::max());
+        constexpr auto largest_magnitude = maximum + numeric_limits<Result>::is_signed;
+        const auto cap = largest_magnitude / first_magnitude;
+        for (u128 remaining = n - 1; remaining != 0; --remaining) {
+            // S(n+1) = 1 + r*S(n). Its magnitude never decreases for |r| >= 2.
+            sum_negative = ratio_negative && !sum_negative;
+            const auto factor = sum_negative ? sum - 1 : sum;
+            const auto offset = sum_negative ? ratio_magnitude - 1 : u128{1};
+            if (offset > cap || factor > (cap - offset) / ratio_magnitude)
+                throw overflow_error(overflow);
+            sum = factor * ratio_magnitude + offset;
+        }
+    }
+    return kuma_series_result<Result>(sum, first_magnitude, sum_negative != first_negative, overflow);
+}
+}  // namespace ac_detail
+
 #ifdef AC_HAS_ACL
+namespace ac_detail {
+template<class Mint, class Diff, class Count>
+Mint kuma_arith_sum(Mint a, Diff d, Count count) {
+    const auto n = kuma_series_count(count, "arith_sum");
+    if (n == 0) return Mint(0);
+    u128 left = n;
+    u128 right = n - 1;
+    if (left % 2 == 0) left /= 2;
+    else right /= 2;
+    return a * Mint(n) + Mint(d) * Mint(left) * Mint(right);
+}
+}  // namespace ac_detail
+
 /// 等差数列の先頭n項の和を求める。
 ///
 /// 引数 `a`: 初項。
@@ -52,13 +177,7 @@ template <class Mint, class Diff,
                    is_same_v<remove_cvref_t<Diff>, remove_cvref_t<Mint>>),
               int> = 0>
 Mint arith_sum(Mint a, Diff d, ll n) {
-    if (n < 0) throw invalid_argument("arith_sum: n must be non-negative");
-    if (n == 0) return Mint(0);
-    ll left = n;
-    ll right = n - 1;
-    if (left % 2 == 0) left /= 2;
-    else right /= 2;
-    return a * Mint(n) + Mint(d) * Mint(left) * Mint(right);
+    return ac_detail::kuma_arith_sum(a, d, n);
 }
 #endif
 
@@ -80,13 +199,20 @@ inline pair<i128, i128> geom_pow_sum(i128 r, ll n) {
 
 #ifdef AC_HAS_ACL
 template <class Mint, enable_if_t<io::is_modint_v<Mint>, int> = 0>
-pair<Mint, Mint> geom_pow_sum(Mint r, ll n) {
+pair<Mint, Mint> geom_pow_sum(Mint r, u128 n) {
     if (n == 0) return {Mint(0), Mint(1)};
     const auto [half_sum, half_power] = geom_pow_sum(r, n / 2);
     const Mint even_sum = half_sum * (Mint(1) + half_power);
     const Mint even_power = half_power * half_power;
     if (n % 2 == 0) return {even_sum, even_power};
     return {even_sum + even_power, even_power * r};
+}
+
+template<class Mint, class Ratio, class Count>
+Mint kuma_geom_sum(Mint a, Ratio r, Count count) {
+    const auto n = kuma_series_count(count, "geom_sum");
+    if (n == 0 || a == Mint(0)) return Mint(0);
+    return a * geom_pow_sum(Mint(r), n).first;
 }
 #endif
 }  // namespace ac_detail
@@ -135,11 +261,53 @@ template <class Mint, class Ratio,
                    is_same_v<remove_cvref_t<Ratio>, remove_cvref_t<Mint>>),
               int> = 0>
 Mint geom_sum(Mint a, Ratio r, ll n) {
-    if (n < 0) throw invalid_argument("geom_sum: n must be non-negative");
-    if (n == 0 || a == Mint(0)) return Mint(0);
-    return a * ac_detail::geom_pow_sum(Mint(r), n).first;
+    return ac_detail::kuma_geom_sum(a, r, n);
 }
 #endif
+
+namespace ac_detail {
+template<class T>
+array<T, 3> square_sum_factors(T n) {
+    array<T, 3> factors{n, n + 1, 2 * n + 1};
+    for (T divisor : {T{2}, T{3}}) {
+        for (auto& factor : factors) {
+            if (factor % divisor == 0) {
+                factor /= divisor;
+                break;
+            }
+        }
+    }
+    return factors;
+}
+
+template<class T>
+pair<T, T> triangular_factors(T n) {
+    if (n % 2 == 0) return {n / 2, n + 1};
+    return {n, n / 2 + 1};
+}
+
+template<bool Cubes, class Result, class Count>
+Result kuma_integer_power_sum(Count count) {
+    constexpr const char* operation = Cubes ? "sum_cu" : "sum_sq";
+    const auto n = kuma_series_count(count, operation);
+    const auto multiply = [operation](u128 left, u128 right) {
+        constexpr auto limit = static_cast<u128>(numeric_limits<Result>::max());
+        if (left != 0 && right > limit / left)
+            throw overflow_error(string(operation) + ": result does not fit in the result type");
+        return left * right;
+    };
+    if constexpr (Cubes) {
+        const auto [left, right] = triangular_factors(n);
+        const auto half = multiply(left, right);
+        return static_cast<Result>(multiply(half, half));
+    } else {
+        if (n > numeric_limits<u128>::max() / 2)
+            throw overflow_error("sum_sq: result does not fit in the result type");
+        const auto [first, second, third] = square_sum_factors(n);
+        return static_cast<Result>(multiply(multiply(first, second), third));
+    }
+}
+}  // namespace ac_detail
 
 // @acf fn sum_sq — (ll n) -> ll / Mint — 1^2+...+n^2
 
@@ -158,15 +326,7 @@ Mint geom_sum(Mint a, Ratio r, ll n) {
 /// 例: `print(sum_sq(3),sum_sq<mint998244353>(3).val());`
 inline ll sum_sq(ll n) {
     if (n < 0) throw invalid_argument("sum_sq: n must be non-negative");
-    i128 factors[3] = {i128(n), i128(n) + 1, i128(2) * n + 1};
-    for (i128 divisor : {i128(2), i128(3)}) {
-        for (auto& factor : factors) {
-            if (factor % divisor == 0) {
-                factor /= divisor;
-                break;
-            }
-        }
-    }
+    const auto factors = ac_detail::square_sum_factors(i128(n));
     const i128 first = ac_detail::checked_mul_i128(factors[0], factors[1], "sum_sq");
     return ac_detail::checked_ll(
         ac_detail::checked_mul_i128(first, factors[2], "sum_sq"), "sum_sq");
@@ -189,16 +349,7 @@ inline ll sum_sq(ll n) {
 template <class Mint, enable_if_t<ac_detail::io::is_modint_v<Mint>, int> = 0>
 Mint sum_sq(ll n) {
     if (n < 0) throw invalid_argument("sum_sq: n must be non-negative");
-    ull factors[3] = {static_cast<ull>(n), static_cast<ull>(n) + 1,
-                      static_cast<ull>(n) * 2 + 1};
-    for (ull divisor : {2ULL, 3ULL}) {
-        for (auto& factor : factors) {
-            if (factor % divisor == 0) {
-                factor /= divisor;
-                break;
-            }
-        }
-    }
+    const auto factors = ac_detail::square_sum_factors(static_cast<ull>(n));
     return Mint(factors[0]) * Mint(factors[1]) * Mint(factors[2]);
 }
 #endif
@@ -220,10 +371,7 @@ Mint sum_sq(ll n) {
 /// 例: `print(sum_cu(3),sum_cu<mint998244353>(3).val());`
 inline ll sum_cu(ll n) {
     if (n < 0) throw invalid_argument("sum_cu: n must be non-negative");
-    i128 left = n;
-    i128 right = i128(n) + 1;
-    if (left % 2 == 0) left /= 2;
-    else right /= 2;
+    const auto [left, right] = ac_detail::triangular_factors(i128(n));
     const i128 half = ac_detail::checked_mul_i128(left, right, "sum_cu");
     return ac_detail::checked_ll(
         ac_detail::checked_mul_i128(half, half, "sum_cu"), "sum_cu");
@@ -246,13 +394,23 @@ inline ll sum_cu(ll n) {
 template <class Mint, enable_if_t<ac_detail::io::is_modint_v<Mint>, int> = 0>
 Mint sum_cu(ll n) {
     if (n < 0) throw invalid_argument("sum_cu: n must be non-negative");
-    ull left = static_cast<ull>(n);
-    ull right = left + 1;
-    if (left % 2 == 0) left /= 2;
-    else right /= 2;
+    const auto [left, right] = ac_detail::triangular_factors(static_cast<ull>(n));
     const Mint half = Mint(left) * Mint(right);
     return half * half;
 }
+
+namespace ac_detail {
+template<bool Cubes, class Mint, class Count>
+Mint kuma_modular_power_sum(Count count) {
+    const auto n = kuma_series_count(count, Cubes ? "sum_cu" : "sum_sq");
+    // Reducing n modulo divisor * modulus preserves the polynomial numerator
+    // modulo that period, so dividing exactly still gives the same residue.
+    const auto period = (Cubes ? 2ULL : 6ULL) * Mint{}.mod();
+    const auto reduced = static_cast<ll>(n % period);
+    if constexpr (Cubes) return ::sum_cu<Mint>(reduced);
+    else return ::sum_sq<Mint>(reduced);
+}
+}  // namespace ac_detail
 #endif
 
 namespace ac_detail::prime_detail {
@@ -394,6 +552,17 @@ inline vector<T> sieve(T n) {
 }
 }  // namespace ac_detail::prime_detail
 
+namespace ac_detail {
+template<class Integer>
+ull checked_kuma_prime_input(Integer n, const char* operation) {
+    if (n <= 0) return 0;
+    const auto value = static_cast<u128>(n);
+    if (value > numeric_limits<ull>::max())
+        throw out_of_range(string(operation) + ": input exceeds u64");
+    return static_cast<ull>(value);
+}
+}  // namespace ac_detail
+
 // @acf fn is_prime — (integer n) -> bool — 64bit 整数の高速な素数判定
 
 /// 64ビットまでの整数が素数かを判定する。
@@ -485,6 +654,34 @@ inline vi smallest_prime_factor_sieve(int n) {
     return smallest_prime;
 }
 
+namespace ac_detail::prime_detail {
+template<class Table>
+vector<pair<ull, int>> factorize_with_sieve(int n, const Table& smallest_prime_factors) {
+    if (n < 2) return {};
+    if (static_cast<size_t>(n) >= smallest_prime_factors.size()) {
+        throw invalid_argument(
+            "prime_factorize_with_sieve: SPF table is too small");
+    }
+
+    vector<pair<ull, int>> result;
+    while (n > 1) {
+        const auto factor = smallest_prime_factors[n];
+        if (factor < 2 || factor > n || n % factor != 0) {
+            throw invalid_argument(
+                "prime_factorize_with_sieve: invalid SPF table");
+        }
+        const int prime = static_cast<int>(factor);
+        int exponent = 0;
+        while (n > 1 && n % prime == 0) {
+            n /= prime;
+            ++exponent;
+        }
+        result.push_back({static_cast<ull>(prime), exponent});
+    }
+    return result;
+}
+}
+
 // @acf fn prime_factorize_with_sieve — (int n, vi smallest_prime_factors) -> vector<pair<ull,int>> — SPF表を使う小さい整数の素因数分解
 
 /// 既存の最小素因数表を使って整数を分解する。
@@ -500,51 +697,35 @@ inline vi smallest_prime_factor_sieve(int n) {
 /// 呼び分け: prime_factorize_with_sieveは上の引数順で呼び出します。
 inline vector<pair<ull, int>> prime_factorize_with_sieve(
     int n, const vi& smallest_prime_factors) {
-    if (n < 2) return {};
-    if (static_cast<size_t>(n) >= smallest_prime_factors.size()) {
-        throw invalid_argument(
-            "prime_factorize_with_sieve: SPF table is too small");
-    }
-
-    vector<pair<ull, int>> result;
-    while (n > 1) {
-        const int prime = smallest_prime_factors[n];
-        if (prime < 2 || n % prime != 0) {
-            throw invalid_argument(
-                "prime_factorize_with_sieve: invalid SPF table");
-        }
-        int exponent = 0;
-        while (n > 1 && n % prime == 0) {
-            n /= prime;
-            ++exponent;
-        }
-        result.push_back({static_cast<ull>(prime), exponent});
-    }
-    return result;
+    return ac_detail::prime_detail::factorize_with_sieve(n, smallest_prime_factors);
 }
 
 namespace ac_detail {
-inline int checked_kuma_sieve_bound(ll bound) {
+template<class Integer>
+int checked_kuma_sieve_bound(Integer bound) {
     if (bound >= numeric_limits<int>::max())
         throw length_error("sieve: bound must be less than INT_MAX");
-    return bound < 0 ? 0 : static_cast<int>(bound);
+    if constexpr (numeric_limits<Integer>::is_signed)
+        if (bound < 0) return 0;
+    return static_cast<int>(bound);
 }
 
-inline vector<pair<ll, int>> checked_kuma_sieve_factors(ll n, const vi& table) {
+template<class Integer, class Table, class Prime = ll>
+vector<pair<Prime, int>> checked_kuma_sieve_factors(
+        Integer n, const Table& table, std::type_identity<Prime> = {}) {
     if (n < 2) return {};
     if (n > numeric_limits<int>::max())
         throw out_of_range("prime_factorize_with_sieve: value exceeds INT_MAX");
-    const auto factors = ::prime_factorize_with_sieve(static_cast<int>(n), table);
-    vector<pair<ll, int>> result;
-    result.reserve(factors.size());
+    auto factors = prime_detail::factorize_with_sieve(static_cast<int>(n), table);
     ull previous = 1;
-    for (const auto& [prime, exponent] : factors) {
+    for (const auto& factor : factors) {
+        const auto prime = factor.first;
         if (prime <= previous || !::is_prime(prime))
             throw invalid_argument("prime_factorize_with_sieve: invalid SPF factor sequence");
-        result.emplace_back(static_cast<ll>(prime), exponent);
         previous = prime;
     }
-    return result;
+    if constexpr (std::same_as<Prime, ull>) return factors;
+    else return vector<pair<Prime, int>>(factors.begin(), factors.end());
 }
 }
 
@@ -874,49 +1055,91 @@ inline vi primes_up_to(int n) {
 }
 
 namespace ac_detail {
-template<class Item>
-vector<pair<ull, int>> checked_kuma_divisor_factors(const vector<Item>& input) {
+template<class Range>
+vector<pair<ull, int>> checked_kuma_divisor_factors(const Range& input) {
+    constexpr const char* invalid = "divisor factors: expected distinct primes and positive i32 exponents";
     vector<pair<ull, int>> factors;
-    factors.reserve(input.size());
-    unordered_set<ll> seen;
+    if constexpr (requires { input.size(); }) factors.reserve(input.size());
+    unordered_set<ull> seen;
     for (const auto& factor : input) {
-        const ll prime = std::get<0>(factor);
-        const ll exponent = std::get<1>(factor);
-        if (prime < 2 || exponent <= 0 || exponent > numeric_limits<int>::max()
-                || !::is_prime(prime) || !seen.insert(prime).second)
-            throw invalid_argument("divisor factors: expected distinct primes and positive i32 exponents");
-        factors.emplace_back(static_cast<ull>(prime), static_cast<int>(exponent));
+        const auto value = std::get<0>(factor);
+        const auto exponent = std::get<1>(factor);
+        if (value < 2 || exponent <= 0 || exponent > numeric_limits<int>::max())
+            throw invalid_argument(invalid);
+        if (static_cast<u128>(value) > numeric_limits<ull>::max())
+            throw out_of_range("divisor factors: prime exceeds u64");
+        const auto prime = static_cast<ull>(value);
+        if (!::is_prime(prime) || !seen.insert(prime).second)
+            throw invalid_argument(invalid);
+        factors.emplace_back(prime, static_cast<int>(exponent));
     }
     return factors;
 }
 
-inline ll kuma_divisor_count(ll n) { return static_cast<ll>(::divisor_count(n)); }
+template<class Result, std::integral Number>
+// Scalar inputs are 64-bit. They have at most 2*sqrt(n) divisors.
+Result kuma_divisor_count(Number n) { return static_cast<Result>(::divisor_count(n)); }
 
-inline vll kuma_divisors(ll n) {
-    const auto values = ::divisors(n);
-    return vll(values.begin(), values.end());
+template<class Result, std::integral Number>
+Result kuma_euler_phi(Number n) {
+    const ull result = ::euler_phi(n);
+    if constexpr (std::same_as<Result, ll>) return checked_ll(result, "euler_phi");
+    else return result;
 }
 
-template<class Item>
-vll kuma_divisors(const vector<Item>& input) {
+template<class Result, class Range> requires io::is_range_v<Range>
+Result kuma_euler_phi(const Range& input) {
+    constexpr u128 limit = static_cast<u128>(numeric_limits<Result>::max());
+    u128 result = 1;
+    const auto multiply = [&](ull factor) {
+        if (result > limit / factor)
+            throw overflow_error("euler_phi: result does not fit in the result type");
+        result *= factor;
+    };
+    // Multiply phi(p^e) over distinct primes without reconstructing n.
+    for (const auto& [prime, exponent] : checked_kuma_divisor_factors(input)) {
+        multiply(prime - 1);
+        for (int i = 1; i < exponent; ++i) multiply(prime);
+    }
+    return static_cast<Result>(result);
+}
+
+template<class Result, std::integral Number>
+vector<Result> kuma_divisors(Number n) {
+    if constexpr (std::same_as<Result, ll> && std::is_unsigned_v<Number>)
+        if (n > static_cast<ull>(numeric_limits<ll>::max()))
+            throw overflow_error("divisors: result does not fit in long long");
+    auto values = ::divisors(n);
+    if constexpr (std::same_as<Result, ull>) return values;
+    else return vector<Result>(values.begin(), values.end());
+}
+
+template<class Result, class Range> requires io::is_range_v<Range>
+vector<Result> kuma_divisors(const Range& input) {
     const auto factors = checked_kuma_divisor_factors(input);
-    ll product = 1;
+    constexpr auto value_limit = static_cast<ull>(numeric_limits<Result>::max());
+    constexpr const char* overflow = std::same_as<Result, ull> ? "divisors: result does not fit in u64" :
+                                                                "divisors: result does not fit in long long";
+    ull product = 1;
     for (const auto& [prime, exponent] : factors)
-        for (int e = 0; e < exponent; ++e)
-            product = checked_ll(static_cast<i128>(product) * prime, "divisors");
+        for (int e = 0; e < exponent; ++e) {
+            if (product > value_limit / prime) throw overflow_error(overflow);
+            product *= prime;
+        }
     size_t count = 1;
-    const auto limit = std::min(vll().max_size(), vector<ull>().max_size());
+    const auto limit = std::min(vector<Result>().max_size(), vector<ull>().max_size());
     for (const auto& [prime, exponent] : factors) {
         const auto choices = static_cast<size_t>(exponent) + 1;
         if (count > limit / choices) throw length_error("divisors: too many divisors");
         count *= choices;
     }
-    const auto values = ::divisors(factors);
-    return vll(values.begin(), values.end());
+    auto values = ::divisors(factors);
+    if constexpr (std::same_as<Result, ull>) return values;
+    else return vector<Result>(values.begin(), values.end());
 }
 
-template<class Item>
-vector<pair<ull, int>> checked_kuma_prime_group_factors(ll p, const vector<Item>& input) {
+template<std::integral Number, class Range>
+vector<pair<ull, int>> checked_kuma_prime_group_factors(Number p, const Range& input) {
     if (p < 2 || !::is_prime(p)) throw invalid_argument("prime group: modulus must be prime");
     auto factors = checked_kuma_divisor_factors(input);
     ull remainder = static_cast<ull>(p - 1);
@@ -930,53 +1153,72 @@ vector<pair<ull, int>> checked_kuma_prime_group_factors(ll p, const vector<Item>
     return factors;
 }
 
-template<class Item>
-ll kuma_multiplicative_order_prime(ll a, ll p, const vector<Item>& input) {
-    if (a < 1 || a >= p) throw invalid_argument("multiplicative_order_prime: require 1 <= a < p");
-    const auto factors = checked_kuma_prime_group_factors(p, input);
-    return static_cast<ll>(::multiplicative_order_prime(static_cast<ull>(a), static_cast<ull>(p), factors));
+template<class Result, class Base, class Modulus, class Range>
+Result kuma_multiplicative_order_prime(Base a, Modulus p, const Range& input) {
+    const auto modulus = checked_kuma_prime_input(p, "multiplicative_order_prime");
+    if (a < 1 || static_cast<u128>(a) >= modulus)
+        throw invalid_argument("multiplicative_order_prime: require 1 <= a < p");
+    const auto factors = checked_kuma_prime_group_factors(modulus, input);
+    const ull result = ::multiplicative_order_prime(static_cast<ull>(a), modulus, factors);
+    if constexpr (std::same_as<Result, ll>) return checked_ll(result, "multiplicative_order_prime");
+    else return result;
 }
 
-template<class Item>
-ll kuma_primitive_root_prime(ll p, const vector<Item>& input) {
-    const auto factors = checked_kuma_prime_group_factors(p, input);
-    return static_cast<ll>(::primitive_root_prime(static_cast<ull>(p), factors));
+template<class Result, class Number, class Range>
+Result kuma_primitive_root_prime(Number p, const Range& input) {
+    const auto modulus = checked_kuma_prime_input(p, "primitive_root_prime");
+    const auto factors = checked_kuma_prime_group_factors(modulus, input);
+    const ull result = ::primitive_root_prime(modulus, factors);
+    if constexpr (std::same_as<Result, ll>) return checked_ll(result, "primitive_root_prime");
+    else return result;
 }
 
-template<class Item>
-ll kuma_divisor_count(const vector<Item>& input) {
-    ll count = 1;
-    for (const auto& factor : checked_kuma_divisor_factors(input))
-        count = checked_ll(static_cast<i128>(count) * (static_cast<ll>(factor.second) + 1), "divisor_count");
-    return count;
+template<class Result, class Range> requires io::is_range_v<Range>
+Result kuma_divisor_count(const Range& input) {
+    constexpr const char* overflow = std::same_as<Result, ull> ? "divisor_count: result does not fit in u64" :
+                                                                "divisor_count: result does not fit in long long";
+    u128 count = 1;
+    for (const auto& factor : checked_kuma_divisor_factors(input)) {
+        count *= static_cast<ull>(factor.second) + 1;
+        if (count > numeric_limits<Result>::max()) throw overflow_error(overflow);
+    }
+    return static_cast<Result>(count);
 }
 
-template<class Result>
-Result kuma_divisor_sum(ll n) {
+template<class Result, std::integral Number>
+Result kuma_divisor_sum(Number n) {
     if constexpr (std::same_as<Result, ll>) {
         const auto total = ::divisor_sum(n);
         if (total > static_cast<u128>(numeric_limits<ll>::max()))
             throw overflow_error("divisor_sum: result does not fit in i64");
         return static_cast<ll>(total);
+    } else if constexpr (std::same_as<Result, u128>) {
+        return ::divisor_sum(n);
     } else {
         return ::divisor_sum<Result>(n);
     }
 }
 
-template<class Result, class Item>
-Result kuma_divisor_sum(const vector<Item>& input) {
+template<class Result, class Range> requires io::is_range_v<Range>
+Result kuma_divisor_sum(const Range& input) {
     const auto factors = checked_kuma_divisor_factors(input);
-    if constexpr (std::same_as<Result, ll>) {
-        ll total = 1;
+    if constexpr (std::same_as<Result, ll> || std::same_as<Result, u128>) {
+        constexpr bool wide = std::same_as<Result, u128>;
+        constexpr u128 limit = wide ? ~u128{0} : static_cast<u128>(numeric_limits<ll>::max());
+        constexpr const char* overflow = wide ? "divisor_sum: result does not fit in u128" :
+                                                "divisor_sum: result does not fit in long long";
+        u128 total = 1;
         for (const auto& [prime, exponent] : factors) {
-            ll term = 1, power = 1;
+            u128 term = 1, power = 1;
             for (int k = 0; k < exponent; ++k) {
-                power = checked_ll(static_cast<i128>(power) * prime, "divisor_sum");
-                term = checked_ll(static_cast<i128>(term) + power, "divisor_sum");
+                if (power > (limit - term) / prime) throw overflow_error(overflow);
+                power *= prime;
+                term += power;
             }
-            total = checked_ll(static_cast<i128>(total) * term, "divisor_sum");
+            if (total > limit / term) throw overflow_error(overflow);
+            total *= term;
         }
-        return total;
+        return static_cast<Result>(total);
     } else {
         return ::divisor_sum<Result>(factors);
     }
@@ -1065,6 +1307,34 @@ inline vi totient_sieve(int n) {
     return phi;
 }
 
+namespace ac_detail::prime_detail {
+// The caller has clamped the lower endpoint to 2 and checked the interval.
+template<class T>
+vector<T> segmented_primes(T left, T right) {
+    const auto lower = static_cast<u128>(left);
+    const auto upper = static_cast<u128>(right);
+    const auto width = upper - lower + 1;
+    assert(width <= static_cast<u128>(numeric_limits<size_t>::max()));
+    vector<char> prime(static_cast<size_t>(width), true);
+
+    ll limit = static_cast<ll>(sqrtl(static_cast<long double>(right)));
+    while (static_cast<u128>(limit) * limit > upper) --limit;
+    while (static_cast<u128>(limit + 1) * (limit + 1) <= upper) ++limit;
+    for (ll p : sieve(limit)) {
+        const auto step = static_cast<u128>(p);
+        const auto start = max(step * step, ((lower + step - 1) / step) * step);
+        for (auto x = start; x <= upper; x += step)
+            prime[static_cast<size_t>(x - lower)] = false;
+    }
+
+    vector<T> result;
+    for (size_t i = 0; i < prime.size(); ++i) {
+        if (prime[i]) result.push_back(static_cast<T>(lower + i));
+    }
+    return result;
+}
+}
+
 // @acf fn primes_in_range — (ll left, ll right) -> vll — 区間内の素数を区間ふるいで列挙
 
 /// 閉区間に入る素数を昇順で列挙する。
@@ -1082,46 +1352,32 @@ inline vi totient_sieve(int n) {
 /// 例: `print(primes_in_range(10,20));`
 inline vll primes_in_range(ll left, ll right) {
     if (left > right || right < 2) return {};
-    left = max(2LL, left);
-
-    const i128 width = static_cast<i128>(right) - left + 1;
-    assert(width <= static_cast<i128>(numeric_limits<size_t>::max()));
-    vector<char> prime(static_cast<size_t>(width), true);
-
-    ll limit = static_cast<ll>(sqrtl(static_cast<long double>(right)));
-    while (limit > right / limit) --limit;
-    while (limit + 1 <= right / (limit + 1)) ++limit;
-    for (ll p : ac_detail::prime_detail::sieve(limit)) {
-        i128 start = max(static_cast<i128>(p) * p,
-                         ((static_cast<i128>(left) + p - 1) / p) * p);
-        for (i128 x = start; x <= right; x += p) {
-            prime[static_cast<size_t>(x - left)] = false;
-        }
-    }
-
-    vll result;
-    for (size_t i = 0; i < prime.size(); ++i) {
-        if (prime[i]) result.push_back(left + static_cast<ll>(i));
-    }
-    return result;
+    return ac_detail::prime_detail::segmented_primes(max(2LL, left), right);
 }
 
 namespace ac_detail {
-inline vll checked_kuma_primes_in_range(ll left, ll right) {
-    if (left > right || right < 2) return {};
-    left = std::max(2LL, left);
-    const ll width = right - left + 1;
-    if (width <= right / width) {
-        vll result;
-        for (ll candidate = left; ; ++candidate) {
+template<class Result = ll, class Left, class Right>
+vector<Result> checked_kuma_primes_in_range(Left lower, Right upper) {
+    if (upper < 2) return {};
+    const auto first = lower < 2 ? u128{2} : static_cast<u128>(lower);
+    const auto last = static_cast<u128>(upper);
+    if (first > last) return {};
+    if (last > static_cast<u128>(numeric_limits<Result>::max()))
+        throw out_of_range(std::same_as<Result, ll> ? "primes_in_range: upper bound exceeds i64"
+                                                  : "primes_in_range: upper bound exceeds u64");
+    const auto left = static_cast<Result>(first), right = static_cast<Result>(last);
+    const auto width = last - first + 1;
+    if (width <= last / width) {
+        vector<Result> result;
+        for (auto candidate = left; ; ++candidate) {
             if (::is_prime(candidate)) result.push_back(candidate);
             if (candidate == right) break;
         }
         return result;
     }
-    if (static_cast<ull>(width) > vector<char>{}.max_size())
+    if (width > vector<char>{}.max_size())
         throw length_error("primes_in_range: interval is too large");
-    return ::primes_in_range(left, right);
+    return prime_detail::segmented_primes(left, right);
 }
 }
 
@@ -1152,6 +1408,192 @@ inline optional<ll> lcm_bounded(ll a, ll b, ll limit) {
     return reduced * b;
 }
 
+// @acf fn gcd_range — (range) -> ull — 整数列全体の最大公約数を非負で畳み込む
+
+/// 整数列の絶対値の最大公約数を求める。
+///
+/// 引数 `values`: bool以外、64bit以下の整数の列。
+///
+/// 戻り値: ull。空列は0、負数は絶対値として扱い、符号付き最小値にも対応。
+///
+/// 注意: 入力を変更せず左からgcdへ畳み込み。列の長さ×gcd計算費用、追加メモリO(1)。
+///
+/// 呼び分け: gcd_rangeは上の引数順で呼び出します。
+///
+/// 例: `print(gcd_range(vll{-12,18}));`
+template <class R>
+ull gcd_range(const R& values) {
+    using T = ac_detail::algorithm::range_value_t<R>;
+    static_assert(is_integral_v<T>, "gcd_range requires an integral range");
+    static_assert(!is_same_v<T, bool>, "gcd_range does not accept bool ranges");
+    static_assert(sizeof(T) <= sizeof(ull),
+                  "gcd_range requires values no wider than unsigned long long");
+
+    ull current = 0;
+    for (const T& raw : values) {
+        ull value;
+        if constexpr (is_signed_v<T>) {
+            const i128 signed_value = static_cast<i128>(raw);
+            const i128 magnitude = signed_value < 0 ? -signed_value : signed_value;
+            value = static_cast<ull>(magnitude);
+        } else {
+            value = static_cast<ull>(raw);
+        }
+        current = std::gcd(current, value);
+    }
+    return current;
+}
+
+// @acf fn lcm_bounded_range — (range, ll limit) -> optional<ll> — 正整数列のLCMを上限内で安全に畳み込む
+
+/// 正整数列の最小公倍数を上限内で求める。
+///
+/// 引数 `values`: 整数列。要素数・添字はintに収まり、各関数の数値制約を満たすこと。
+///
+/// 引数 `limit`: 非負の上限。
+///
+/// 戻り値: `optional<ll>`。上限以下ならLCM、超過はnullopt。空列は1（limit=0ならnullopt）。0/負要素・負limitはinvalid_argument、要素がllに収まらなければoverflow_error。
+///
+/// 注意: 入力を変更せず安全なLCMを左から計算。超過時点で終了するため後続の不正要素を検査するとは限りません。
+///
+/// 呼び分け: lcm_bounded_rangeは上の引数順で呼び出します。
+template <class R>
+optional<ll> lcm_bounded_range(const R& values, ll limit) {
+    using T = ac_detail::algorithm::range_value_t<R>;
+    static_assert(is_integral_v<T>,
+                  "lcm_bounded_range requires an integral range");
+    if (limit < 0) {
+        throw invalid_argument(
+            "lcm_bounded_range: limit must be non-negative");
+    }
+
+    ll current = 1;
+    for (const T& raw : values) {
+        ll item;
+        if constexpr (is_signed_v<T>) {
+            const i128 value = static_cast<i128>(raw);
+            if (value <= 0) {
+                throw invalid_argument(
+                    "lcm_bounded_range: values must be positive");
+            }
+            item = ac_detail::checked_ll(value, "lcm_bounded_range");
+        } else {
+            const u128 value = static_cast<u128>(raw);
+            if (value == 0) {
+                throw invalid_argument(
+                    "lcm_bounded_range: values must be positive");
+            }
+            if (value > static_cast<u128>(numeric_limits<ll>::max())) {
+                throw overflow_error(
+                    "lcm_bounded_range: value does not fit in long long");
+            }
+            item = static_cast<ll>(value);
+        }
+        if (current > limit) return nullopt;
+        const auto next = lcm_bounded(current, item, limit);
+        if (!next) return nullopt;
+        current = *next;
+    }
+    return current <= limit ? optional<ll>(current) : nullopt;
+}
+
+// @acf fn inclusion_exclusion_sum — (int n, callback term(mask) -> T) -> T — 非空部分集合の包除符号付き和
+
+/// 非空部分集合の値を包除原理の符号で合計する。
+///
+/// 引数 `n`: 条件の数0..20。
+///
+/// 引数 `term`: 非空maskを受け取りTへ変換可能な項を返すcallable。
+///
+/// 戻り値: T。奇数個のbitの項を加算、偶数個は減算。n=0はT{}でcallbackなし。範囲外nはinvalid_argument。
+///
+/// 注意: mask=1..2^n-1順にcallbackを実行。時間O(2^n)と項の計算費用、メモリO(1)。Tの加減算の中間値が表現できること。
+///
+/// 呼び分け: 戻り値型Tはテンプレート引数で明示します。
+///
+/// 例: `print(inclusion_exclusion_sum<ll>(2,[](int mask){return mask==3?1:3;}));`
+template <class T, class F>
+T inclusion_exclusion_sum(int n, F&& term) {
+    return ::ac_detail::algorithm::inclusion_exclusion_sum<T>(n, std::forward<F>(term));
+}
+
+namespace ac_detail {
+template <class Wide, class R>
+ll count_multiples_union_impl(ll limit, const R& divisors) {
+    using T = ac_detail::algorithm::range_value_t<R>;
+    if (limit <= 0) return 0;
+
+    vector<ll> candidates;
+    for (const T& divisor : divisors) {
+        const Wide d = static_cast<Wide>(divisor);
+        if (d <= 0) {
+            throw invalid_argument(
+                "count_multiples_union: divisors must be positive");
+        }
+        if (d <= static_cast<Wide>(limit)) {
+            candidates.push_back(static_cast<ll>(d));
+        }
+    }
+    sort(ALL(candidates));
+    candidates.erase(unique(ALL(candidates)), candidates.end());
+
+    // If d is a multiple of a smaller retained divisor, its multiples are
+    // already covered and it can be omitted from inclusion-exclusion.
+    vector<ll> minimal;
+    for (ll divisor : candidates) {
+        bool redundant = false;
+        for (ll smaller : minimal) {
+            if (divisor % smaller == 0) {
+                redundant = true;
+                break;
+            }
+        }
+        if (!redundant) minimal.push_back(divisor);
+    }
+    if (minimal.empty()) return 0;
+    if (minimal.size() > 20) {
+        throw invalid_argument(
+            "count_multiples_union: at most 20 non-redundant divisors are supported");
+    }
+
+    const int m = static_cast<int>(minimal.size());
+    const i128 result = inclusion_exclusion_sum<i128>(m, [&](int mask) -> i128 {
+        ll lcm = 1;
+        for (int i = 0; i < m; ++i) {
+            if (!(mask & (1 << i))) continue;
+            const auto next = lcm_bounded(lcm, minimal[i], limit);
+            if (!next) return 0;
+            lcm = *next;
+        }
+        return static_cast<i128>(limit / lcm);
+    });
+    assert(0 <= result && result <= static_cast<i128>(limit));
+    return static_cast<ll>(result);
+}
+}  // namespace ac_detail
+
+// @acf fn count_multiples_union — (ll limit, range divisors) -> ll — いずれかの正の約数で割り切れる数を包除で数える
+
+/// 1..limitで、指定した少なくとも1つの数で割り切れる整数を数える。
+///
+/// 引数 `limit`: 数える上限。0以下は直ちに0。
+///
+/// 引数 `divisors`: 正の整数列。上限超過・重複・他の約数の倍数を除いた後に20個以下。値はi128で扱えること。
+///
+/// 戻り値: llの個数。空列は0。limit>0で非正の約数または整理後21個以上はinvalid_argument。limit<=0は約数を検査せず0。
+///
+/// 注意: 入力を変更せず約数を整理し、安全なLCMを包除項に使用。m個の残った約数についてO(m*2^m)、元列のsortと冗長性検査は別。
+///
+/// 呼び分け: count_multiples_unionは上の引数順で呼び出します。
+///
+/// 例: `print(count_multiples_union(10,vi{2,3,4,2}));`
+template <class R>
+ll count_multiples_union(ll limit, const R& divisors) {
+    using T = ac_detail::algorithm::range_value_t<R>;
+    static_assert(is_integral_v<T>, "count_multiples_union requires an integral range");
+    return ac_detail::count_multiples_union_impl<i128>(limit, divisors);
+}
+
 // @acf fn ipow — (ll base, ll exp) -> ll — 整数の累乗
 
 /// 法を取らず整数の累乗を求める。
@@ -1168,21 +1610,46 @@ inline optional<ll> lcm_bounded(ll a, ll b, ll limit) {
 ///
 /// 例: `print(ipow(-2,3),ipow(0,0));`
 inline ll ipow(ll base, ll exp) {
-    if (exp < 0) throw invalid_argument("ipow: exp must be non-negative");
-    ll result = 1;
-    while (exp > 0) {
-        if (exp & 1) {
-            result = ac_detail::checked_ll(
-                static_cast<i128>(result) * base, "ipow");
-        }
-        exp >>= 1;
-        if (exp > 0) {
-            base = ac_detail::checked_ll(
-                static_cast<i128>(base) * base, "ipow");
-        }
-    }
-    return result;
+    return ac_detail::checked_ipow(base, exp);
 }
+
+namespace ac_detail {
+template<class Integer>
+optional<Integer> bounded_root_power(Integer base, int degree, Integer limit) {
+    const Integer largest_factor = limit / base;
+    Integer product = 1;
+    for (int i = 0; i < degree; ++i) {
+        if (product > largest_factor) return nullopt;
+        product *= base;
+    }
+    return product;
+}
+
+template<class Integer>
+Integer integer_nth_root(Integer x, u128 degree) {
+    if (x <= 1 || degree == 1) return x;
+    if (degree >= numeric_limits<Integer>::digits) return 1;
+    const auto n = static_cast<int>(degree);
+    Integer lo = 1;
+    Integer hi = x;
+    while (lo < hi) {
+        const Integer diff = hi - lo;
+        const Integer mid = lo + diff / 2 + diff % 2;
+        if (bounded_root_power(mid, n, x)) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+template<class Integer>
+optional<Integer> exact_integer_nth_root(Integer x, u128 degree) {
+    if (x <= 1 || degree == 1) return x;
+    const Integer root = integer_nth_root(x, degree);
+    if (root == 1) return nullopt;
+    if (bounded_root_power(root, static_cast<int>(degree), x) == x) return root;
+    return nullopt;
+}
+}  // namespace ac_detail
 
 // @acf fn nth_root — (ll x, ll n) -> ll — x の整数 n 乗根を切り捨て
 
@@ -1201,30 +1668,7 @@ inline ll ipow(ll base, ll exp) {
 /// 例: `print(nth_root(27,3),nth_root(26,3));`
 inline ll nth_root(ll x, ll n) {
     assert(x >= 0 && n >= 1);
-    if (x <= 1 || n == 1) return x;
-    if (n >= numeric_limits<ll>::digits) return 1;
-
-    const auto ok = [x, n](ll base) {
-        ll value = 1;
-        for (ll i = 0; i < n; ++i) {
-            if (base != 0 && value > x / base) return false;
-            value *= base;
-        }
-        return true;
-    };
-
-    ll lo = 0;
-    ll hi = x;
-    while (lo < hi) {
-        const ll diff = hi - lo;
-        const ll mid = lo + diff / 2 + diff % 2;
-        if (ok(mid)) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    return lo;
+    return ac_detail::integer_nth_root(x, static_cast<u128>(n));
 }
 
 // @acf fn exact_nth_root — (ll x, ll n) -> ll — x が完全な n 乗なら根、違えば -1
@@ -1243,16 +1687,8 @@ inline ll nth_root(ll x, ll n) {
 ///
 /// 例: `print(exact_nth_root(27,3),exact_nth_root(26,3));`
 inline ll exact_nth_root(ll x, ll n) {
-    const ll root = nth_root(x, n);
-    if (x <= 1 || n == 1) return x;
-    if (root == 1) return -1;
-
-    ll value = 1;
-    for (ll i = 0; i < n; ++i) {
-        if (value > x / root) return -1;
-        value *= root;
-    }
-    return value == x ? root : -1;
+    assert(x >= 0 && n >= 1);
+    return ac_detail::exact_integer_nth_root(x, static_cast<u128>(n)).value_or(-1);
 }
 
 // @acf fn pow_mod — (ll x, ll n, int m) -> ll / (Mint x, ll n) -> Mint — mod 上の累乗
@@ -1307,6 +1743,53 @@ Mint pow_mod(Mint x, ll n) {
 }
 #endif
 
+namespace ac_detail {
+template<class A, class B>
+tuple<u128, i128, i128> kuma_extended_gcd(A a, B b) {
+    const auto signed_magnitude = []<class T>(T value) {
+        const auto bits = static_cast<u128>(value);
+        if constexpr (numeric_limits<T>::is_signed) {
+            if (value < 0) return pair{true, u128{0} - bits};
+        }
+        return pair{false, bits};
+    };
+    const auto [negative_a, abs_a] = signed_magnitude(a);
+    const auto [negative_b, abs_b] = signed_magnitude(b);
+    if (abs_a == 0 && abs_b == 0) return {0, 0, 0};
+
+    u128 old_r = abs_a, r = abs_b;
+    u128 old_x = 1, x = 0;
+    u128 old_y = 0, y = 1;
+    bool old_x_negative = false;
+    while (r != 0) {
+        const auto quotient = old_r / r;
+        const auto next_r = old_r % r;
+        old_r = r;
+        r = next_r;
+
+        // Consecutive coefficient vectors have opposite signs in each
+        // component. Their magnitudes grow up to |b|/g and |a|/g.
+        const auto next_x = old_x + quotient * x;
+        const auto next_y = old_y + quotient * y;
+        old_x = x;
+        x = next_x;
+        old_y = y;
+        y = next_y;
+        old_x_negative = !old_x_negative;
+    }
+
+    const auto coefficient = [](u128 magnitude, bool negative) -> i128 {
+        constexpr auto maximum = static_cast<u128>(numeric_limits<i128>::max());
+        if (negative && magnitude == maximum + 1) return numeric_limits<i128>::min();
+        if (magnitude > maximum) throw overflow_error("extended_gcd: coefficient does not fit in i128");
+        const auto value = static_cast<i128>(magnitude);
+        return negative ? -value : value;
+    };
+    return {old_r, coefficient(old_x, old_x_negative != negative_a),
+            coefficient(old_y, old_x_negative == negative_b)};
+}
+}  // namespace ac_detail
+
 // @acf fn extended_gcd — (ll a, ll b, ll& x, ll& y) -> ll — ax+by=gcd(a,b) の係数も返す拡張ユークリッド互除法
 
 /// 最大公約数と、ax+by=gcdを満たす係数を求める。
@@ -1325,49 +1808,19 @@ Mint pow_mod(Mint x, ll n) {
 ///
 /// 呼び分け: extended_gcdは上の引数順で呼び出します。
 inline ll extended_gcd(ll a, ll b, ll& x, ll& y) {
-    if (a == 0 && b == 0) {
-        x = 0;
-        y = 0;
-        return 0;
-    }
-
+    const auto [gcd, coefficient_x, coefficient_y] = ac_detail::kuma_extended_gcd(a, b);
     const i128 max_ll = static_cast<i128>(numeric_limits<ll>::max());
-    const i128 abs_a = a < 0 ? -static_cast<i128>(a) : static_cast<i128>(a);
-    const i128 abs_b = b < 0 ? -static_cast<i128>(b) : static_cast<i128>(b);
-
-    i128 old_r = abs_a;
-    i128 r = abs_b;
-    i128 old_x = 1;
-    i128 current_x = 0;
-    i128 old_y = 0;
-    i128 current_y = 1;
-    while (r != 0) {
-        const i128 quotient = old_r / r;
-        const i128 next_r = old_r - quotient * r;
-        old_r = r;
-        r = next_r;
-
-        const i128 next_x = old_x - quotient * current_x;
-        old_x = current_x;
-        current_x = next_x;
-        const i128 next_y = old_y - quotient * current_y;
-        old_y = current_y;
-        current_y = next_y;
-    }
-
-    if (a < 0) old_x = -old_x;
-    if (b < 0) old_y = -old_y;
-    if (old_r > max_ll) {
+    if (gcd > static_cast<u128>(max_ll)) {
         throw overflow_error("extended_gcd: gcd does not fit in long long");
     }
-    if (old_x < static_cast<i128>(numeric_limits<ll>::min()) ||
-        old_x > max_ll || old_y < static_cast<i128>(numeric_limits<ll>::min()) ||
-        old_y > max_ll) {
+    if (coefficient_x < static_cast<i128>(numeric_limits<ll>::min()) ||
+        coefficient_x > max_ll || coefficient_y < static_cast<i128>(numeric_limits<ll>::min()) ||
+        coefficient_y > max_ll) {
         throw overflow_error("extended_gcd: coefficient does not fit in long long");
     }
-    x = static_cast<ll>(old_x);
-    y = static_cast<ll>(old_y);
-    return static_cast<ll>(old_r);
+    x = static_cast<ll>(coefficient_x);
+    y = static_cast<ll>(coefficient_y);
+    return static_cast<ll>(gcd);
 }
 
 // @acf fn inv_mod — (ll x, ll m) -> ll / (Mint x) -> Mint — mod での逆元（値と法が互いに素）
@@ -1815,6 +2268,54 @@ template<class Result>
 struct KumaCombBackend { using type = ModintComb<Result>; };
 #endif
 
+enum class KumaCombCount { choose, permute, repeat };
+
+template<KumaCombCount Count, class Result, class N, class R>
+Result kuma_wide_count(N n, R r) {
+    if (n < 0 || r < 0) return Result(0);
+    const auto items = static_cast<u128>(n);
+    auto picks = static_cast<u128>(r);
+    u128 base;
+    if constexpr (Count == KumaCombCount::repeat) {
+        if (picks == 0) return Result(1);
+        if (items == 0) return Result(0);
+        // H(n,r) chooses min(n-1,r) from (n-1)+r, which can exceed u128.
+        base = std::max(items - 1, picks);
+        picks = std::min(items - 1, picks);
+    } else {
+        if (picks > items) return Result(0);
+        if constexpr (Count == KumaCombCount::choose) picks = std::min(picks, items - picks);
+        base = items - picks;
+    }
+    if (picks == 0) return Result(1);
+
+    if constexpr (std::same_as<Result, ll>) {
+        constexpr auto limit = static_cast<u128>(numeric_limits<ll>::max());
+        if (base > limit || picks > limit - base)
+            throw overflow_error("combinatorial count does not fit in i64");
+        const auto total = static_cast<ll>(base + picks);
+        if constexpr (Count == KumaCombCount::permute) return ::nPr(total, static_cast<ll>(picks));
+        else return ::nCr(total, static_cast<ll>(picks));
+    }
+#ifdef AC_HAS_ACL
+    else {
+        const auto modulus = static_cast<u128>(Result{}.mod());
+        if constexpr (Count == KumaCombCount::permute) {
+            const auto residue = items % modulus;
+            if (picks > residue) return Result(0);
+            return ::nPr<Result>(static_cast<ll>(residue), static_cast<ll>(picks));
+        } else {
+            if (modulus == 1) return Result(0);
+            if (picks >= modulus)
+                throw invalid_argument("nCr: r! must be invertible modulo Mint::mod()");
+            // Preserve the numerator residues and keep n-r >= r in the existing routine.
+            const auto reduced_base = base % modulus + modulus;
+            return ::nCr<Result>(static_cast<ll>(reduced_base + picks), static_cast<ll>(picks));
+        }
+    }
+#endif
+}
+
 template<class Result>
 class CheckedComb {
     using Table = typename KumaCombBackend<Result>::type;
@@ -1865,1102 +2366,45 @@ public:
     Result P(ll n, ll r) const { return current().P(n, r); }
     Result H(ll n, ll r) const { return current().H(n, r); }
     Result catalan(ll n) const { return current().catalan(n); }
+
+    template<KumaCombCount Count, class N, class R>
+    Result kuma_count(N n, R r) const {
+        const auto& table = current();
+        if (n < 0 || r < 0) return Result(0);
+        const auto items = static_cast<u128>(n);
+        const auto picks = static_cast<u128>(r);
+        constexpr bool repeated = Count == KumaCombCount::repeat;
+        if constexpr (repeated) {
+            if (picks == 0) return Result(1);
+            if (items == 0) return Result(0);
+        } else if (picks > items) {
+            return Result(0);
+        }
+        const auto base = repeated ? items - 1 : items;
+        if (table.max_n < 0 || base > static_cast<u128>(table.max_n)
+                || (repeated && picks > static_cast<u128>(table.max_n) - base))
+            throw out_of_range("comb: n is outside precomputed range");
+        const auto small_n = static_cast<ll>(items);
+        const auto small_r = static_cast<ll>(picks);
+        if constexpr (Count == KumaCombCount::choose) return table.C(small_n, small_r);
+        else if constexpr (Count == KumaCombCount::permute) return table.P(small_n, small_r);
+        else return table.H(small_n, small_r);
+    }
+
+    template<class N>
+    Result kuma_catalan(N n) const {
+        const auto& table = current();
+        if (n < 0) return Result(0);
+        if (n > numeric_limits<int>::max() / 2)
+            throw out_of_range("Comb::catalan: 2*n is outside precomputed range");
+        return table.catalan(static_cast<ll>(n));
+    }
 };
 }  // namespace ac_detail
 
-// 競プロ向け動的行列。通常の環では演算子を使い、min-plus などは
-// matrix_product / 4引数 matrix_power に演算を渡す。
-/// 行と列に並んだ数値を保持し、線形変換・行列演算の入力を表す型です。行列積、累乗、連立方程式などへ、要素型を保ったまま渡せます。
-template <class T>
-struct Matrix {
-    /// 行数。
-    int rows = 0;
-    /// 列数。
-    int cols = 0;
-    /// 行優先の要素列。
-    vector<vector<T>> values;
-
-    /// 0×0の空行列を構築する。
-    Matrix() = default;
-
-    /// `row_count`×`column_count` の行列を値 `value` で初期化する。
-    Matrix(int row_count, int column_count, const T& value = T{})
-        : rows(row_count), cols(column_count) {
-        if (rows < 0 || cols < 0) {
-            throw invalid_argument("Matrix: dimensions must be non-negative");
-        }
-        values.assign(static_cast<size_t>(rows),
-                      vector<T>(static_cast<size_t>(cols), value));
-    }
-
-    /// 行列要素の2次元vectorから構築する。全行の長さは一致させる。
-    explicit Matrix(vector<vector<T>> elements)
-        : rows(static_cast<int>(elements.size())),
-          cols(elements.empty() ? 0 : static_cast<int>(elements.front().size())),
-          values(move(elements)) {
-        if (!all_of(values.begin(), values.end(), [&](const auto& row) {
-                return static_cast<int>(row.size()) == cols;
-            })) {
-            throw invalid_argument("Matrix: rows must have the same length");
-        }
-    }
-
-    /// `{{...}, {...}}` 形式の初期化子から構築する。
-    Matrix(initializer_list<initializer_list<T>> elements)
-        : rows(static_cast<int>(elements.size())),
-          cols(elements.size() == 0 ? 0
-                                    : static_cast<int>(elements.begin()->size())) {
-        values.reserve(static_cast<size_t>(rows));
-        for (const auto& row : elements) {
-            if (static_cast<int>(row.size()) != cols) {
-                throw invalid_argument("Matrix: rows must have the same length");
-            }
-            values.emplace_back(row);
-        }
-    }
-
-    /// `size`×`size` の単位行列を返す。
-    static Matrix identity(int size) {
-        if (size < 0) throw invalid_argument("Matrix::identity: size must be non-negative");
-        Matrix result(size, size);
-        for (int i = 0; i < size; ++i) result[i][i] = T{1};
-        return result;
-    }
-
-    /// 行数を返す。
-    int row_count() const { return rows; }
-
-    /// 列数を返す。
-    int column_count() const { return cols; }
-
-    /// 行数または列数が0か判定する。
-    bool empty() const { return rows == 0 || cols == 0; }
-
-    /// 行数（外側vectorの要素数）を返す。
-    size_t size() const { return values.size(); }
-
-    /// 行 `row` を範囲チェックなしで返す。
-    vector<T>& operator[](int row) { return values[static_cast<size_t>(row)]; }
-
-    /// 行 `row` を範囲チェックなしでconst返却する。
-    const vector<T>& operator[](int row) const {
-        return values[static_cast<size_t>(row)];
-    }
-
-    /// 要素 `(row,col)` を範囲チェックなしで返す。
-    decltype(auto) operator()(int row, int col) { return (*this)[row][col]; }
-
-    /// 要素 `(row,col)` を範囲チェックなしでconst返却する。
-    decltype(auto) operator()(int row, int col) const { return (*this)[row][col]; }
-
-    /// 要素 `(row,col)` を範囲チェック付きで返す。
-    decltype(auto) at(int row, int col) {
-        return values.at(static_cast<size_t>(row)).at(static_cast<size_t>(col));
-    }
-
-    /// 要素 `(row,col)` を範囲チェック付きでconst返却する。
-    decltype(auto) at(int row, int col) const {
-        return values.at(static_cast<size_t>(row)).at(static_cast<size_t>(col));
-    }
-
-    /// 行を走査するmutable iteratorの先頭を返す。
-    auto begin() { return values.begin(); }
-
-    /// 行を走査するmutable iteratorの末尾を返す。
-    auto end() { return values.end(); }
-
-    /// 行を走査するconst iteratorの先頭を返す。
-    auto begin() const { return values.begin(); }
-
-    /// 行を走査するconst iteratorの末尾を返す。
-    auto end() const { return values.end(); }
-
-    /// 行と列を入れ替えた転置行列を返す。
-    Matrix transposed() const {
-        Matrix result(cols, rows);
-        for (int row = 0; row < rows; ++row)
-            for (int col = 0; col < cols; ++col) result[col][row] = (*this)[row][col];
-        return result;
-    }
-
-    /// 正方行列の対角成分の和を返す。
-    T diagonal_sum() const {
-        if (rows != cols) {
-            throw invalid_argument("Matrix::diagonal_sum: matrix must be square");
-        }
-        T result{};
-        for (int i = 0; i < rows; ++i) result += (*this)[i][i];
-        return result;
-    }
-
-    /// 同じ形の行列を加算して自身を更新する。
-    Matrix& operator+=(const Matrix& rhs) {
-        require_same_shape(rhs, "operator+=");
-        for (int row = 0; row < rows; ++row)
-            for (int col = 0; col < cols; ++col) (*this)[row][col] += rhs[row][col];
-        return *this;
-    }
-
-    /// 同じ形の行列を減算して自身を更新する。
-    Matrix& operator-=(const Matrix& rhs) {
-        require_same_shape(rhs, "operator-=");
-        for (int row = 0; row < rows; ++row)
-            for (int col = 0; col < cols; ++col) (*this)[row][col] -= rhs[row][col];
-        return *this;
-    }
-
-    /// 行列積で自身を更新する。
-    Matrix& operator*=(const Matrix& rhs) {
-        *this = *this * rhs;
-        return *this;
-    }
-
-    /// 全要素をスカラー倍して自身を更新する。
-    Matrix& operator*=(const T& scalar) {
-        for (auto& row : values)
-            for (auto& value : row) value *= scalar;
-        return *this;
-    }
-
-    /// 全要素をスカラーで割って自身を更新する。
-    Matrix& operator/=(const T& scalar) {
-        for (auto& row : values)
-            for (auto& value : row) value /= scalar;
-        return *this;
-    }
-
-    /// 全要素の符号を反転した行列を返す。
-    Matrix operator-() const {
-        Matrix result(*this);
-        for (auto& row : result.values)
-            for (auto& value : row) value = -value;
-        return result;
-    }
-
-    /// 行列を非負整数 `exponent` 乗した結果を返す。
-    Matrix pow(ull exponent) const {
-        if (rows != cols) throw invalid_argument("Matrix::pow: matrix must be square");
-        Matrix base(*this);
-        Matrix result = identity(rows);
-        while (exponent > 0) {
-            if (exponent & 1ULL) result *= base;
-            exponent >>= 1;
-            if (exponent > 0) base *= base;
-        }
-        return result;
-    }
-
-    /// 2つの行列の和を返す。
-    friend Matrix operator+(Matrix lhs, const Matrix& rhs) { return lhs += rhs; }
-
-    /// 2つの行列の差を返す。
-    friend Matrix operator-(Matrix lhs, const Matrix& rhs) { return lhs -= rhs; }
-
-    /// 2つの行列の積を返す。
-    friend Matrix operator*(const Matrix& lhs, const Matrix& rhs) {
-        if (lhs.cols != rhs.rows) {
-            throw invalid_argument("Matrix::operator*: incompatible dimensions");
-        }
-        Matrix result(lhs.rows, rhs.cols);
-        for (int row = 0; row < lhs.rows; ++row) {
-            for (int mid = 0; mid < lhs.cols; ++mid) {
-                const T left = lhs[row][mid];
-                for (int col = 0; col < rhs.cols; ++col) {
-                    result[row][col] += left * rhs[mid][col];
-                }
-            }
-        }
-        return result;
-    }
-
-    /// 行列とvectorの積を返す。
-    friend vector<T> operator*(const Matrix& lhs, const vector<T>& rhs) {
-        if (lhs.cols != static_cast<int>(rhs.size())) {
-            throw invalid_argument("Matrix::operator*: incompatible vector size");
-        }
-        vector<T> result(static_cast<size_t>(lhs.rows), T{});
-        for (int row = 0; row < lhs.rows; ++row)
-            for (int col = 0; col < lhs.cols; ++col)
-                result[static_cast<size_t>(row)] += lhs[row][col] * rhs[static_cast<size_t>(col)];
-        return result;
-    }
-
-    /// 行列をスカラー倍した結果を返す。
-    friend Matrix operator*(Matrix matrix, const T& scalar) { return matrix *= scalar; }
-
-    /// スカラー倍の左右を入れ替えた結果を返す。
-    friend Matrix operator*(const T& scalar, Matrix matrix) { return matrix *= scalar; }
-
-    /// 行列をスカラーで割った結果を返す。
-    friend Matrix operator/(Matrix matrix, const T& scalar) { return matrix /= scalar; }
-
-    /// 形と全要素が一致するか判定する。
-    friend bool operator==(const Matrix& lhs, const Matrix& rhs) {
-        return lhs.rows == rhs.rows && lhs.cols == rhs.cols && lhs.values == rhs.values;
-    }
-
-   private:
-    /// 二項演算の前提となる行列形状の一致を検査する。
-    void require_same_shape(const Matrix& rhs, const char* operation) const {
-        if (rows != rhs.rows || cols != rhs.cols) {
-            throw invalid_argument(string("Matrix::") + operation +
-                                   ": matrix shapes must match");
-        }
-    }
-};
-
-// @acf fn matrix_trace — (const Matrix<T>& matrix) -> T — 対角和（トレース）
-
-/// 正方行列の対角成分の和を求める。
-///
-/// 引数 `matrix`: 正方行列。和がTの範囲に収まること。
-///
-/// 戻り値: T。0×0行列はT{}。非正方はinvalid_argument。
-///
-/// 注意: 入力を変更せず対角を走査。時間O(N)。
-///
-/// 呼び分け: traceはデバッグマクロ名なので、行列のトレースはmatrix_traceで呼びます。
-template <class T>
-T matrix_trace(const Matrix<T>& matrix) {
-    return matrix.diagonal_sum();
-}
-
-// @acf fn matrix_product — (A,B[,zero,add,multiply]) -> Matrix<T> — 通常積または任意半環の行列積
-
-/// 通常の積、または指定した半環の行列積を求める。
-///
-/// 引数 `lhs`: H×Kの左行列。
-///
-/// 引数 `rhs`: K×Wの右行列。
-///
-/// 引数 `zero`: 加算の単位元として初期化する値。省略時は `T{}`。
-///
-/// 引数 `add`: 部分積を足し合わせる操作。省略時は `{}（plus<T>）`。
-///
-/// 引数 `multiply`: 2要素の積の操作。省略時は `{}（multiplies<T>）`。
-///
-/// 戻り値: H×Wの`Matrix<T>`。lhs.cols!=rhs.rowsはinvalid_argument。K=0は全要素zero。操作と中間値がTで成立すること。
-///
-/// 注意: 入力を変更せず出力行列を確保。時間O(HKW)、出力メモリO(HW)（操作の費用は別）。callbackの副作用は利用者側の責任です。
-///
-/// 呼び分け: matrix_product(a,b) / matrix_product(a,b,zero,add,multiply)。min-plusなどではzeroと操作の整合性を呼び出し側が保証します。
-template <class T, class Add = plus<T>, class Multiply = multiplies<T>>
-Matrix<T> matrix_product(const Matrix<T>& lhs, const Matrix<T>& rhs,
-                         T zero = T{}, Add add = {}, Multiply multiply = {}) {
-    if (lhs.cols != rhs.rows) {
-        throw invalid_argument("matrix_product: incompatible dimensions");
-    }
-    Matrix<T> result(lhs.rows, rhs.cols, zero);
-    for (int row = 0; row < lhs.rows; ++row)
-        for (int mid = 0; mid < lhs.cols; ++mid)
-            for (int col = 0; col < rhs.cols; ++col)
-                result[row][col] = add(result[row][col],
-                                       multiply(lhs[row][mid], rhs[mid][col]));
-    return result;
-}
-
-// @acf fn matrix_power — (Matrix<T> base, ull exponent) -> Matrix<T> — 行列累乗
-
-/// 正方行列を非負整数乗する。
-///
-/// 引数 `base`: 累乗する正方行列のコピー。
-///
-/// 引数 `exponent`: 非負整数指数。負の値を渡すと符号なしへ変換されるので渡しません。
-///
-/// 引数 `identity`: baseと同じサイズの、multiplyに対する単位行列。
-///
-/// 引数 `multiply`: 行列2つを受け取り、その積の行列を返すcallable。
-///
-/// 戻り値: `Matrix<T>`。指数0は単位行列（4引数版は渡したidentity）。非正方やidentityのサイズ不一致はinvalid_argument。0×0にも対応。
-///
-/// 注意: 内部のbase/identityだけを更新。通常積は時間O(N^3 log exponent)、追加メモリO(N^2)。Tで中間積が表せること。
-///
-/// 呼び分け: matrix_power(base,exponent) / matrix_power(base,exponent,identity,multiply)。半環版は積に合うidentityを明示します。
-template <class T>
-Matrix<T> matrix_power(Matrix<T> base, ull exponent) {
-    return base.pow(exponent);
-}
-
-// 任意半環向け。identity と積を渡せば、通常の +/* を持たない遷移にも使える。
-/// 正方行列を非負整数乗する。
-///
-/// 引数 `base`: 累乗する正方行列のコピー。
-///
-/// 引数 `exponent`: 非負整数指数。負の値を渡すと符号なしへ変換されるので渡しません。
-///
-/// 引数 `identity`: baseと同じサイズの、multiplyに対する単位行列。
-///
-/// 引数 `multiply`: 行列2つを受け取り、その積の行列を返すcallable。
-///
-/// 戻り値: `Matrix<T>`。指数0は単位行列（4引数版は渡したidentity）。非正方やidentityのサイズ不一致はinvalid_argument。0×0にも対応。
-///
-/// 注意: 内部のbase/identityだけを更新。通常積は時間O(N^3 log exponent)、追加メモリO(N^2)。Tで中間積が表せること。
-///
-/// 呼び分け: matrix_power(base,exponent) / matrix_power(base,exponent,identity,multiply)。半環版は積に合うidentityを明示します。
-template <class T, class Multiply>
-Matrix<T> matrix_power(Matrix<T> base, ull exponent, Matrix<T> identity,
-                       Multiply multiply) {
-    if (base.rows != base.cols || identity.rows != base.rows ||
-        identity.cols != base.cols) {
-        throw invalid_argument("matrix_power: base and identity must be equally sized squares");
-    }
-    while (exponent > 0) {
-        if (exponent & 1ULL) identity = multiply(identity, base);
-        exponent >>= 1;
-        if (exponent > 0) base = multiply(base, base);
-    }
-    return identity;
-}
-
-// @acf fn matrix_power_sum — (Matrix<T> base, ull exponent) -> Matrix<T> — I+A+...+A^(exponent-1)
-
-/// IからA^(exponent-1)までの行列累乗和を求める。
-///
-/// 引数 `base`: 通常の加算/積が成立する正方行列のコピー。
-///
-/// 引数 `exponent`: 加える項数。指数exponent自身の項は含めません。
-///
-/// 戻り値: `Matrix<T>`。exponent=0は零行列、1は単位行列。非正方はinvalid_argument。
-///
-/// 注意: 入力を変更せず二倍化して計算。時間O(N^3 log exponent)、追加メモリO(N^2)。途中の和と積もTに収まること。
-///
-/// 呼び分け: 単一のA^nはmatrix_power。累乗和は項数を渡します。
-template <class T>
-Matrix<T> matrix_power_sum(Matrix<T> base, ull exponent) {
-    if (base.rows != base.cols) {
-        throw invalid_argument("matrix_power_sum: matrix must be square");
-    }
-    Matrix<T> result_power = Matrix<T>::identity(base.rows);
-    Matrix<T> result_sum(base.rows, base.cols);
-    Matrix<T> block_power = base;
-    Matrix<T> block_sum = Matrix<T>::identity(base.rows);
-    while (exponent > 0) {
-        if (exponent & 1ULL) {
-            result_sum += result_power * block_sum;
-            result_power *= block_power;
-        }
-        exponent >>= 1;
-        if (exponent > 0) {
-            block_sum += block_power * block_sum;
-            block_power *= block_power;
-        }
-    }
-    return result_sum;
-}
-
-namespace ac_detail::matrix {
-template<class T>
-struct KumaCheckedInteger {
-    T value{};
-
-    static T narrow(i128 result) {
-        if (result < numeric_limits<T>::min() || result > numeric_limits<T>::max())
-            throw overflow_error("matrix: intermediate value does not fit the element type");
-        return static_cast<T>(result);
-    }
-
-    KumaCheckedInteger& operator+=(KumaCheckedInteger other) {
-        value = narrow(static_cast<i128>(value) + other.value);
-        return *this;
-    }
-
-    friend KumaCheckedInteger operator+(KumaCheckedInteger left, KumaCheckedInteger right) {
-        return left += right;
-    }
-
-    friend KumaCheckedInteger operator*(KumaCheckedInteger left, KumaCheckedInteger right) {
-        return {narrow(static_cast<i128>(left.value) * right.value)};
-    }
-};
-
-template<class T>
-void require_kuma_matrix_shape(const vector<vector<T>>& rows) {
-    const auto height = rows.size();
-    const auto width = rows.empty() ? 0 : rows.front().size();
-    constexpr auto limit = static_cast<size_t>(numeric_limits<int>::max());
-    if (height > limit || width > limit) throw length_error("matrix: dimensions exceed INT_MAX");
-    for (const auto& row : rows)
-        if (row.size() != width) throw invalid_argument("matrix: rows must have the same length");
-}
-
-template<class T>
-Matrix<T> make_kuma_matrix(ll height, ll width, const T& value = T{}) {
-    if (height < 0 || width < 0 || height > numeric_limits<int>::max() || width > numeric_limits<int>::max())
-        throw out_of_range("matrix: dimensions must be in [0, INT_MAX]");
-    Matrix<T> result;
-    result.rows = static_cast<int>(height);
-    result.cols = static_cast<int>(width);
-    if (height != 0) result.values.assign(static_cast<size_t>(height), vector<T>(static_cast<size_t>(width), value));
-    return result;
-}
-
-template<class T>
-Matrix<T> make_kuma_matrix(const vector<vector<T>>& values) {
-    require_kuma_matrix_shape(values);
-    return Matrix<T>(values);
-}
-
-template<class T>
-Matrix<T> kuma_matrix_identity(ll size) {
-    if (size < 0 || size > numeric_limits<int>::max())
-        throw out_of_range("matrix_identity: size must be in [0, INT_MAX]");
-    return Matrix<T>::identity(static_cast<int>(size));
-}
-
-template<class T>
-auto kuma_matrix(const vector<vector<T>>& rows) {
-    require_kuma_matrix_shape(rows);
-    if constexpr (std::integral<T>) {
-        const auto height = rows.size();
-        const auto width = rows.empty() ? 0 : rows.front().size();
-        Matrix<KumaCheckedInteger<T>> result(static_cast<int>(height), static_cast<int>(width));
-        for (size_t row = 0; row < height; ++row)
-            for (size_t column = 0; column < width; ++column)
-                result.values[row][column].value = rows[row][column];
-        return result;
-    } else {
-        return Matrix<T>(rows);
-    }
-}
-
-template<class T, class Cell>
-vector<vector<T>> kuma_matrix_values(Matrix<Cell> value) {
-    if constexpr (std::same_as<T, Cell>) {
-        return std::move(value.values);
-    } else {
-        vector<vector<T>> result(value.rows, vector<T>(value.cols));
-        for (int row = 0; row < value.rows; ++row)
-            for (int column = 0; column < value.cols; ++column)
-                result[row][column] = value[row][column].value;
-        return result;
-    }
-}
-
-template<class T>
-vector<vector<T>> kuma_matrix_product(const vector<vector<T>>& lhs, const vector<vector<T>>& rhs) {
-    auto left = kuma_matrix(lhs);
-    auto right = kuma_matrix(rhs);
-    return kuma_matrix_values<T>(::matrix_product(left, right));
-}
-
-template<class T>
-T kuma_matrix_trace(const vector<vector<T>>& rows) {
-    T total{};
-    for (size_t index = 0; index < rows.size(); ++index) {
-        if (rows[index].size() != rows.size())
-            throw invalid_argument("matrix_trace: matrix must be square");
-        if constexpr (std::integral<T>)
-            total = KumaCheckedInteger<T>::narrow(static_cast<i128>(total) + rows[index][index]);
-        else
-            total += rows[index][index];
-    }
-    return total;
-}
-
-template<bool Sum, class T>
-vector<vector<T>> kuma_matrix_power(const vector<vector<T>>& rows, ll exponent) {
-    if (exponent < 0) throw out_of_range("matrix: exponent must be non-negative");
-    auto base = kuma_matrix(rows);
-    const auto count = static_cast<ull>(exponent);
-    if constexpr (Sum) return kuma_matrix_values<T>(::matrix_power_sum(std::move(base), count));
-    else return kuma_matrix_values<T>(::matrix_power(std::move(base), count));
-}
-
-template<class T>
-Matrix<T> kuma_shaped_transpose(const Matrix<T>& source) {
-    auto result = make_kuma_matrix<T>(source.cols, source.rows);
-    if (source.empty()) return result;
-    for (int r = 0; r < source.rows; ++r)
-        for (int c = 0; c < source.cols; ++c)
-            result[c][r] = source[r][c];
-    return result;
-}
-
-template<class T>
-decltype(auto) kuma_shaped_base(const Matrix<T>& source) {
-    if constexpr (std::integral<T>) {
-        auto result = make_kuma_matrix<KumaCheckedInteger<T>>(source.rows, source.cols);
-        for (int r = 0; r < source.rows; ++r)
-            for (int c = 0; c < source.cols; ++c)
-                result[r][c].value = source[r][c];
-        return result;
-    } else {
-        return (source);
-    }
-}
-
-template<class T, class Cell>
-Matrix<T> kuma_shaped_result(Matrix<Cell> result) {
-    if constexpr (std::same_as<T, Cell>) {
-        return result;
-    } else {
-        Matrix<T> converted;
-        converted.rows = result.rows;
-        converted.cols = result.cols;
-        converted.values = kuma_matrix_values<T>(std::move(result));
-        return converted;
-    }
-}
-
-template<class T>
-Matrix<T> kuma_shaped_matrix_product(const Matrix<T>& left, const Matrix<T>& right) {
-    if (left.cols != right.rows)
-        throw invalid_argument("matrix_product: incompatible dimensions");
-    if (left.rows == 0 || right.cols == 0 || left.cols == 0)
-        return make_kuma_matrix<T>(left.rows, right.cols);
-    return kuma_shaped_result<T>(::matrix_product(kuma_shaped_base(left), kuma_shaped_base(right)));
-}
-
-template<bool Subtract, class T>
-Matrix<T> kuma_shaped_matrix_add(const Matrix<T>& left, const Matrix<T>& right) {
-    if (left.rows != right.rows || left.cols != right.cols)
-        throw invalid_argument("matrix: shapes must match");
-    auto result = make_kuma_matrix<T>(left.rows, left.cols);
-    for (int row = 0; row < left.rows; ++row) {
-        for (int col = 0; col < left.cols; ++col) {
-            const auto& a = left[row][col];
-            const auto& b = right[row][col];
-            if constexpr (std::integral<T>) {
-                const auto wide = static_cast<i128>(a);
-                result[row][col] = KumaCheckedInteger<T>::narrow(Subtract ? wide - b : wide + b);
-            } else if constexpr (Subtract) {
-                result[row][col] = a - b;
-            } else {
-                result[row][col] = a + b;
-            }
-        }
-    }
-    return result;
-}
-
-template<bool Divide, class T>
-Matrix<T> kuma_shaped_matrix_scale(const Matrix<T>& matrix, T scalar) {
-    constexpr bool has_inverse = requires(T x) { x.inv(); };
-    if constexpr (Divide) {
-        if constexpr (has_inverse) scalar = scalar.inv();
-        else if (scalar == T{}) throw domain_error("matrix: division by zero");
-    }
-    auto result = make_kuma_matrix<T>(matrix.rows, matrix.cols);
-    for (int row = 0; row < matrix.rows; ++row) {
-        for (int col = 0; col < matrix.cols; ++col) {
-            const auto& value = matrix[row][col];
-            if constexpr (std::integral<T>) {
-                const auto wide = static_cast<i128>(value);
-                result[row][col] = KumaCheckedInteger<T>::narrow(Divide ? wide / scalar : wide * scalar);
-            } else if constexpr (Divide && !has_inverse) {
-                result[row][col] = value / scalar;
-            } else {
-                result[row][col] = value * scalar;
-            }
-        }
-    }
-    return result;
-}
-
-template<class T>
-vector<T> kuma_shaped_matrix_vector_product(const Matrix<T>& matrix, const vector<T>& column) {
-    if (static_cast<size_t>(matrix.cols) != column.size())
-        throw invalid_argument("matrix: incompatible vector size");
-    if constexpr (std::integral<T>) {
-        vector<T> result(static_cast<size_t>(matrix.rows));
-        for (int row = 0; row < matrix.rows; ++row) {
-            KumaCheckedInteger<T> sum;
-            for (int col = 0; col < matrix.cols; ++col)
-                sum += KumaCheckedInteger<T>{matrix[row][col]} * KumaCheckedInteger<T>{column[col]};
-            result[row] = sum.value;
-        }
-        return result;
-    } else {
-        return matrix * column;
-    }
-}
-
-template<bool Sum, class T>
-Matrix<T> kuma_shaped_matrix_power(const Matrix<T>& source, ll exponent) {
-    if (exponent < 0) throw out_of_range("matrix: exponent must be non-negative");
-    const auto count = static_cast<ull>(exponent);
-    if constexpr (Sum) return kuma_shaped_result<T>(::matrix_power_sum(kuma_shaped_base(source), count));
-    else return kuma_shaped_result<T>(::matrix_power(kuma_shaped_base(source), count));
-}
-
-template<class T>
-T kuma_shaped_matrix_trace(const Matrix<T>& source) {
-    if (source.rows != source.cols) throw invalid_argument("matrix_trace: matrix must be square");
-    return kuma_matrix_trace(source.values);
-}
-
-template<class T, class Add, class Multiply>
-Matrix<T> kuma_shaped_matrix_product(const Matrix<T>& left, const Matrix<T>& right,
-                                     T zero, Add add, Multiply multiply) {
-    if (left.cols != right.rows)
-        throw invalid_argument("matrix_product: incompatible dimensions");
-    if (left.rows == 0 || right.cols == 0 || left.cols == 0)
-        return make_kuma_matrix<T>(left.rows, right.cols, zero);
-    return ::matrix_product(left, right, zero, add, multiply);
-}
-
-template<class T, class Multiply>
-Matrix<T> kuma_shaped_matrix_power(const Matrix<T>& base, ll exponent,
-                                   const Matrix<T>& identity, Multiply multiply) {
-    if (exponent < 0) throw out_of_range("matrix: exponent must be non-negative");
-    auto checked_multiply = [&](const Matrix<T>& lhs, const Matrix<T>& rhs) {
-        auto result = multiply(lhs, rhs);
-        if (result.rows != base.rows || result.cols != base.cols)
-            throw invalid_argument("matrix_power: multiply must preserve the matrix dimensions");
-        return result;
-    };
-    return ::matrix_power(base, static_cast<ull>(exponent), identity, checked_multiply);
-}
-
-template <class T>
-bool is_zero(const T& value, ld eps) {
-    if constexpr (is_floating_point_v<remove_cv_t<T>>) {
-        return fabsl(static_cast<ld>(value)) <= eps;
-    } else {
-        return value == T{};
-    }
-}
-
-template <class T>
-int pivot_row(const Matrix<T>& matrix, int first_row, int column, ld eps) {
-    int pivot = -1;
-    if constexpr (is_floating_point_v<remove_cv_t<T>>) {
-        ld best = eps;
-        for (int row = first_row; row < matrix.rows; ++row) {
-            const ld magnitude = fabsl(static_cast<ld>(matrix[row][column]));
-            if (magnitude > best) best = magnitude, pivot = row;
-        }
-    } else {
-        for (int row = first_row; row < matrix.rows; ++row) {
-            if (!is_zero(matrix[row][column], eps)) return row;
-        }
-    }
-    return pivot;
-}
-
-template<bool Checked, class T>
-auto difference_of_products(T a, T b, T c, T d) {
-    if constexpr (Checked) {
-        const auto left = KumaCheckedInteger<T>::narrow(static_cast<i128>(a) * b);
-        const auto right = KumaCheckedInteger<T>::narrow(static_cast<i128>(c) * d);
-        return KumaCheckedInteger<T>::narrow(static_cast<i128>(left) - right);
-    } else {
-        return a * b - c * d;
-    }
-}
-
-template<bool Checked, class T>
-int integer_rank(Matrix<T>& matrix) {
-    int rank = 0;
-    for (int col = 0; col < matrix.cols && rank < matrix.rows; ++col) {
-        int pivot = rank;
-        while (pivot < matrix.rows && matrix[pivot][col] == T{}) ++pivot;
-        if (pivot == matrix.rows) continue;
-        swap(matrix[pivot], matrix[rank]);
-        for (int row = rank + 1; row < matrix.rows; ++row) {
-            if (matrix[row][col] == T{}) continue;
-            const T left = matrix[rank][col];
-            const T right = matrix[row][col];
-            for (int j = col + 1; j < matrix.cols; ++j)
-                matrix[row][j] = difference_of_products<Checked>(left, matrix[row][j], right, matrix[rank][j]);
-            matrix[row][col] = T{};
-        }
-        ++rank;
-    }
-    return rank;
-}
-
-template<bool Checked, class T>
-T integer_determinant(Matrix<T>& matrix) {
-    const int n = matrix.rows;
-    T previous = T{1};
-    int sign = 1;
-    for (int col = 0; col + 1 < n; ++col) {
-        int pivot = col;
-        while (pivot < n && matrix[pivot][col] == T{}) ++pivot;
-        if (pivot == n) return T{};
-        if (pivot != col) swap(matrix[pivot], matrix[col]), sign = -sign;
-        const T value = matrix[col][col];
-        for (int row = col + 1; row < n; ++row) {
-            for (int j = col + 1; j < n; ++j) {
-                const auto difference = difference_of_products<Checked>(matrix[row][j], value,
-                                                                       matrix[row][col], matrix[col][j]);
-                if constexpr (Checked)
-                    matrix[row][j] = KumaCheckedInteger<T>::narrow(static_cast<i128>(difference) / previous);
-                else
-                    matrix[row][j] = difference / previous;
-            }
-            matrix[row][col] = T{};
-        }
-        previous = value;
-    }
-    const T last = matrix[n - 1][n - 1];
-    if (sign == 1) return last;
-    if constexpr (Checked) return KumaCheckedInteger<T>::narrow(-static_cast<i128>(last));
-    else return -last;
-}
-}  // namespace ac_detail::matrix
-
-/// 行列を行簡約階段形へ変形した結果と、独立な列の数・位置を保持する型です。階数や、拡大係数行列から解の情報を取り出すときに使います。
-template <class T>
-struct GaussJordanResult {
-    /// 行簡約階段形へ変形した行列。
-    Matrix<T> reduced;
-    /// pivot の個数。
-    int rank = 0;
-    /// pivot 列を行順に並べたもの。
-    vi pivot_columns;
-};
-
-// @acf fn gauss_jordan — (Matrix<T> matrix[,coefficient_columns,eps]) -> GaussJordanResult<T> — 掃き出し法
-
-/// 体上の行列を掃き出し、階数とpivot列を求める。
-///
-/// 引数 `matrix`: 実数・modintなど除算が成立する体上の行列のコピー。整数型は拒否。
-///
-/// 引数 `coefficient_columns`: pivotを探す先頭の係数列数。0..matrix.cols。省略時は `-1（全列）`。
-///
-/// 引数 `eps`: 有限で非負の絶対ゼロ判定誤差。非実数の体では厳密な0判定。省略時は `EPS`。
-///
-/// 戻り値: `GaussJordanResult<T>`。reducedは簡約化した行列、rankはpivot数、pivot_columnsは0-indexのpivot列。0行/係数0列ならrank=0。負epsや範囲外の列数はinvalid_argument。
-///
-/// 注意: 元の行列は変更せずコピーを操作。全列へ行操作を適用し、coefficient_columnsはpivot探索だけを制限。実数は大きい絶対値のpivotを選びます。
-///
-/// 呼び分け: 拡大係数行列はcoefficient_columnsに変数数を指定。結果の意味・不変条件はGaussJordanResult。
-template <class T>
-GaussJordanResult<T> gauss_jordan(Matrix<T> matrix,
-                                  int coefficient_columns = -1, ld eps = EPS) {
-    static_assert(!is_integral_v<remove_cv_t<T>>,
-                  "gauss_jordan requires floating point, modint, or another field type");
-    if (eps < 0) throw invalid_argument("gauss_jordan: eps must be non-negative");
-    if (coefficient_columns == -1) coefficient_columns = matrix.cols;
-    if (coefficient_columns < 0 || coefficient_columns > matrix.cols) {
-        throw invalid_argument("gauss_jordan: coefficient_columns is out of range");
-    }
-
-    GaussJordanResult<T> result{move(matrix), 0, {}};
-    for (int col = 0;
-         col < coefficient_columns && (result.rank) < result.reduced.rows;
-         ++col) {
-        const int pivot = ac_detail::matrix::pivot_row(
-            result.reduced, result.rank, col, eps);
-        if (pivot < 0) continue;
-        swap(result.reduced[pivot], result.reduced[result.rank]);
-
-        const T divisor = result.reduced[result.rank][col];
-        for (int j = 0; j < result.reduced.cols; ++j)
-            result.reduced[result.rank][j] /= divisor;
-
-        for (int row = 0; row < result.reduced.rows; ++row) {
-            if (row == result.rank) continue;
-            const T factor = result.reduced[row][col];
-            if (ac_detail::matrix::is_zero(factor, eps)) continue;
-            for (int j = 0; j < result.reduced.cols; ++j) {
-                result.reduced[row][j] -= factor * result.reduced[result.rank][j];
-                if constexpr (is_floating_point_v<remove_cv_t<T>>) {
-                    if (ac_detail::matrix::is_zero(result.reduced[row][j], eps))
-                        result.reduced[row][j] = T{};
-                }
-            }
-        }
-        result.pivot_columns.push_back(col);
-        ++result.rank;
-    }
-    return result;
-}
-
-// @acf fn matrix_rank — (Matrix<T> matrix[,eps]) -> int — 行列の階数
-
-/// 行列を体上で見たときの階数を求める。
-///
-/// 引数 `matrix`: 行列のコピー。実数/体型、または符号付き整数。
-///
-/// 引数 `eps`: 有限で非負の絶対ゼロ判定誤差。非実数の体では厳密な0判定。省略時は `EPS`。
-///
-/// 戻り値: intのrank。空行/列は0。非整数版は負epsをinvalid_argumentで拒否。整数版ではepsを使用せず、無符号整数行列はコンパイル時に拒否。
-///
-/// 注意: 元の行列は変更せずコピーを操作。整数版は分数なしの消去で、途中の積と差がTの範囲に収まることが必要です。
-///
-/// 呼び分け: 非整数版はgauss_jordanのrank。整数版は有理数体上の階数を求めます。
-template <class T>
-int matrix_rank(Matrix<T> matrix, ld eps = EPS) {
-    if constexpr (!is_integral_v<remove_cv_t<T>>) {
-        return gauss_jordan(move(matrix), matrix.cols, eps).rank;
-    } else {
-        static_assert(is_signed_v<remove_cv_t<T>>,
-                      "matrix_rank does not support unsigned integer matrices");
-        return ac_detail::matrix::integer_rank<false>(matrix);
-    }
-}
-
-// @acf fn matrix_determinant — (Matrix<T> matrix[,eps]) -> T — 正方行列の行列式
-
-/// 正方行列の行列式を求める。
-///
-/// 引数 `matrix`: 正方行列のコピー。実数/体型、または符号付き整数。
-///
-/// 引数 `eps`: 有限で非負の絶対ゼロ判定誤差。非実数の体では厳密な0判定。省略時は `EPS`。
-///
-/// 戻り値: T。特異行列は0、0×0は1。非正方/負epsはinvalid_argument。無符号整数型は拒否。
-///
-/// 注意: コピーを消去。整数はBareiss法、体はGaussian elimination。時間O(N^3)。整数の中間積・差はTで表せる必要があり、超過検出は行いません。
-///
-/// 呼び分け: 整数版はepsを計算に使いませんが、負epsの引数検査は共通です。
-template <class T>
-T matrix_determinant(Matrix<T> matrix, ld eps = EPS) {
-    if (matrix.rows != matrix.cols) {
-        throw invalid_argument("matrix_determinant: matrix must be square");
-    }
-    if (eps < 0) throw invalid_argument("matrix_determinant: eps must be non-negative");
-    const int n = matrix.rows;
-    if (n == 0) return T{1};
-
-    if constexpr (is_integral_v<remove_cv_t<T>>) {
-        static_assert(is_signed_v<remove_cv_t<T>>,
-                      "matrix_determinant does not support unsigned integer matrices");
-        return ac_detail::matrix::integer_determinant<false>(matrix);
-    } else {
-        T determinant{1};
-        for (int col = 0; col < n; ++col) {
-            const int pivot = ac_detail::matrix::pivot_row(matrix, col, col, eps);
-            if (pivot < 0) return T{};
-            if (pivot != col) swap(matrix[pivot], matrix[col]), determinant = -determinant;
-            const T pivot_value = matrix[col][col];
-            determinant *= pivot_value;
-            for (int row = col + 1; row < n; ++row) {
-                const T factor = matrix[row][col] / pivot_value;
-                for (int j = col + 1; j < n; ++j)
-                    matrix[row][j] -= factor * matrix[col][j];
-            }
-        }
-        return determinant;
-    }
-}
-
-// @acf fn matrix_inverse — (Matrix<T> matrix[,eps]) -> optional<Matrix<T>> — 逆行列
-
-/// 正則な体上の正方行列の逆行列を求める。
-///
-/// 引数 `matrix`: 実数・modintなど体の正方行列。整数型は拒否。
-///
-/// 引数 `eps`: 有限で非負の絶対ゼロ判定誤差。非実数の体では厳密な0判定。省略時は `EPS`。
-///
-/// 戻り値: `optional<Matrix<T>>`。正則なら逆行列、特異ならnullopt。0×0は0×0逆行列。非正方/負epsはinvalid_argument。
-///
-/// 注意: 入力を変更せず[I]との拡大係数行列を作って掃き出します。時間O(N^3)、追加メモリO(N^2)。
-///
-/// 呼び分け: 実数の正則性はepsによるpivot判定に依存します。体の型では必要な非零pivotが可逆であること。
-template <class T>
-optional<Matrix<T>> matrix_inverse(const Matrix<T>& matrix, ld eps = EPS) {
-    static_assert(!is_integral_v<remove_cv_t<T>>,
-                  "matrix_inverse requires floating point, modint, or another field type");
-    if (matrix.rows != matrix.cols) {
-        throw invalid_argument("matrix_inverse: matrix must be square");
-    }
-    const int n = matrix.rows;
-    Matrix<T> augmented(n, n * 2);
-    for (int row = 0; row < n; ++row) {
-        for (int col = 0; col < n; ++col) augmented[row][col] = matrix[row][col];
-        augmented[row][n + row] = T{1};
-    }
-    auto reduced = gauss_jordan(move(augmented), n, eps);
-    if (reduced.rank != n) return nullopt;
-    Matrix<T> inverse(n, n);
-    for (int row = 0; row < n; ++row)
-        for (int col = 0; col < n; ++col)
-            inverse[row][col] = reduced.reduced[row][n + col];
-    return inverse;
-}
-
-/// 連立一次方程式 Ax=b が解を持つかと、そのすべての解を表すための特殊解・零空間基底を保持する結果です。解なし・一意解・自由変数のある解を区別できます。
-template <class T>
-struct LinearSystemResult {
-    /// Ax=b が少なくとも1つ解を持つか。
-    bool consistent = false;
-    /// 係数行列 A の階数（pivot数）。
-    int rank = 0;
-    /// 変数添字順の特殊解。自由変数は0。解なしなら空。
-    vector<T> particular;
-    /// 各`vector`が`Ax=0`の基底ベクトル。内側の添字は変数番号。
-    vector<vector<T>> nullspace_basis;
-
-    /// 連立方程式に少なくとも1つ解があるか判定する。
-    bool has_solution() const { return consistent; }
-
-    /// 解が一意か判定する。
-    bool unique() const { return consistent && nullspace_basis.empty(); }
-};
-
-// @acf fn solve_linear_system — (Matrix<T> coefficients, vector<T> rhs[,eps]) -> LinearSystemResult<T> — 連立一次方程式
-
-/// Ax=bの解の有無と、特解・斉次解の基底を求める。
-///
-/// 引数 `coefficients`: m行n列の係数行列。実数/体型、整数型は拒否。
-///
-/// 引数 `rhs`: m個の右辺。
-///
-/// 引数 `eps`: 有限で非負の絶対ゼロ判定誤差。非実数の体では厳密な0判定。省略時は `EPS`。
-///
-/// 戻り値: `LinearSystemResult<T>`。consistent=falseなら解なし。解ありは自由変数0のparticularとnullspace_basis。rhs長不一致/負epsはinvalid_argument。0式なら全変数が自由。
-///
-/// 注意: 係数と右辺を変更せず拡大係数行列を作って掃き出します。各解はparticularに基底の任意線形結合を足したもの。
-///
-/// 呼び分け: 結果の各メンバの意味・無効状態はLinearSystemResult。particularはconsistentを確認してから使用します。
-template <class T>
-LinearSystemResult<T> solve_linear_system(const Matrix<T>& coefficients,
-                                          const vector<T>& rhs, ld eps = EPS) {
-    static_assert(!is_integral_v<remove_cv_t<T>>,
-                  "solve_linear_system requires floating point, modint, or another field type");
-    if (coefficients.rows != static_cast<int>(rhs.size())) {
-        throw invalid_argument("solve_linear_system: rhs size must equal row count");
-    }
-    const int variable_count = coefficients.cols;
-    Matrix<T> augmented(coefficients.rows, variable_count + 1);
-    for (int row = 0; row < coefficients.rows; ++row) {
-        for (int col = 0; col < variable_count; ++col)
-            augmented[row][col] = coefficients[row][col];
-        augmented[row][variable_count] = rhs[static_cast<size_t>(row)];
-    }
-
-    auto reduced = gauss_jordan(move(augmented), variable_count, eps);
-    for (int row = reduced.rank; row < reduced.reduced.rows; ++row) {
-        if (!ac_detail::matrix::is_zero(reduced.reduced[row][variable_count], eps)) {
-            return {false, reduced.rank, {}, {}};
-        }
-    }
-
-    vector<T> particular(static_cast<size_t>(variable_count), T{});
-    vector<char> is_pivot(static_cast<size_t>(variable_count), false);
-    for (int row = 0; row < reduced.rank; ++row) {
-        const int col = reduced.pivot_columns[static_cast<size_t>(row)];
-        is_pivot[static_cast<size_t>(col)] = true;
-        particular[static_cast<size_t>(col)] = reduced.reduced[row][variable_count];
-    }
-
-    vector<vector<T>> basis;
-    for (int free_col = 0; free_col < variable_count; ++free_col) {
-        if (is_pivot[static_cast<size_t>(free_col)]) continue;
-        vector<T> direction(static_cast<size_t>(variable_count), T{});
-        direction[static_cast<size_t>(free_col)] = T{1};
-        for (int row = 0; row < reduced.rank; ++row) {
-            const int pivot_col = reduced.pivot_columns[static_cast<size_t>(row)];
-            direction[static_cast<size_t>(pivot_col)] = -reduced.reduced[row][free_col];
-        }
-        basis.push_back(move(direction));
-    }
-    return {true, reduced.rank, move(particular), move(basis)};
-}
-
-namespace ac_detail::matrix {
-inline void require_kuma_epsilon(ld eps) {
-    if (!std::isfinite(eps) || eps < 0) throw invalid_argument("matrix: eps must be finite and non-negative");
-}
-
-template<class T>
-void require_kuma_finite_entries(const vector<vector<T>>& rows) {
-    if constexpr (std::floating_point<T>)
-        for (const auto& row : rows)
-            for (const auto& value : row)
-                if (!std::isfinite(value)) throw invalid_argument("matrix: entries must be finite");
-}
-
-template<class T>
-Matrix<T> kuma_elimination_matrix(const vector<vector<T>>& rows) {
-    require_kuma_matrix_shape(rows);
-    require_kuma_finite_entries(rows);
-    return Matrix<T>(rows);
-}
-
-template<class T>
-const Matrix<T>& kuma_elimination_matrix(const Matrix<T>& matrix) {
-    require_kuma_finite_entries(matrix.values);
-    return matrix;
-}
-
-template<class T>
-struct KumaGaussJordanResult {
-    vector<vector<T>> reduced;
-    int rank;
-    vi pivot_columns;
-};
-
-template<class T, class Rows>
-auto kuma_gauss_jordan(const Rows& rows, ll columns, ld eps) {
-    require_kuma_epsilon(eps);
-    auto matrix = kuma_elimination_matrix(rows);
-    if (columns < -1 || columns > matrix.cols)
-        throw out_of_range("gauss_jordan: coefficient_columns is out of range");
-    auto result = ::gauss_jordan(std::move(matrix), static_cast<int>(columns), eps);
-    if constexpr (std::same_as<Rows, Matrix<T>>) return result;
-    else return KumaGaussJordanResult<T>{std::move(result.reduced.values), result.rank, std::move(result.pivot_columns)};
-}
-
-template<class T, class Rows>
-int kuma_matrix_rank(const Rows& rows, ld eps) {
-    require_kuma_epsilon(eps);
-    auto matrix = kuma_elimination_matrix(rows);
-    if constexpr (std::integral<T>) return integer_rank<true>(matrix);
-    else return ::matrix_rank(std::move(matrix), eps);
-}
-
-template<class T, class Rows>
-T kuma_matrix_determinant(const Rows& rows, ld eps) {
-    require_kuma_epsilon(eps);
-    auto matrix = kuma_elimination_matrix(rows);
-    if constexpr (std::integral<T>) {
-        if (matrix.rows != matrix.cols)
-            throw invalid_argument("matrix_determinant: matrix must be square");
-        return matrix.rows == 0 ? T{1} : integer_determinant<true>(matrix);
-    } else {
-        return ::matrix_determinant(std::move(matrix), eps);
-    }
-}
-
-template<class T, class Rows>
-pair<bool, Rows> kuma_matrix_inverse(const Rows& rows, ld eps) {
-    require_kuma_epsilon(eps);
-    if (rows.size() > static_cast<size_t>(numeric_limits<int>::max() / 2))
-        throw length_error("matrix_inverse: augmented matrix is too wide");
-    auto result = ::matrix_inverse(kuma_elimination_matrix(rows), eps);
-    if (!result) return {false, {}};
-    if constexpr (std::same_as<Rows, Matrix<T>>) return {true, std::move(*result)};
-    else return {true, std::move(result->values)};
-}
-
-template<class T, class Rows>
-LinearSystemResult<T> kuma_solve_linear_system(const Rows& rows, const vector<T>& rhs, ld eps) {
-    require_kuma_epsilon(eps);
-    if (rows.size() != rhs.size()) throw invalid_argument("solve_linear_system: rhs size must equal row count");
-    const auto& matrix = kuma_elimination_matrix(rows);
-    if (matrix.cols == numeric_limits<int>::max())
-        throw length_error("solve_linear_system: augmented matrix is too wide");
-    if constexpr (std::floating_point<T>)
-        for (const auto& value : rhs)
-            if (!std::isfinite(value)) throw invalid_argument("solve_linear_system: rhs must be finite");
-    return ::solve_linear_system(matrix, rhs, eps);
-}
-}  // namespace ac_detail::matrix
-
-// @acf fn linear_recurrence_nth — (initial,coefficients,index) -> T — 定数係数線形漸化式の第 index 項
-
-/// 定数係数線形漸化式の0始まり第index項を求める。
-///
-/// 引数 `initial`: a_0..a_(k-1)のk個の初期値。k>=1。
-///
-/// 引数 `coefficients`: c[0]a_(n-1)+...+c[k-1]a_(n-k)のk係数。Tへ構築可能。
-///
-/// 引数 `index`: 求める0始まりの項番号。
-///
-/// 戻り値: T。index<kなら対応する初期値。初期値が空、または係数と長さ不一致はinvalid_argument。
-///
-/// 注意: 入力を変更せずKitamasa法。時間O(k^2 log index)、追加メモリO(k)。整数Tの中間積や和が型の範囲外ならoverflow_error。最終値が範囲内でも中間値を検査する。係数の型変換は従来どおり。modintは型の法を使う。
-///
-/// 呼び分け: 全ての先頭項を生成するrecurrenceとは用途が異なります。遠い1項の計算に使用します。
-///
-/// 例: `print(linear_recurrence_nth(vll{0,1},vi{1,1},10));`
-template <class T, class C>
-T linear_recurrence_nth(const vector<T>& initial,
-                        const vector<C>& coefficients, ull index) {
+namespace ac_detail {
+template<class T, class C, class Index>
+T linear_recurrence_term(const vector<T>& initial, const vector<C>& coefficients, Index index) {
     if (initial.empty()) {
         throw invalid_argument("linear_recurrence_nth: initial must not be empty");
     }
@@ -2978,7 +2422,8 @@ T linear_recurrence_nth(const vector<T>& initial,
     }
 
     const auto accumulate_product = [](T& sum, const T& a, const T& b) {
-        if constexpr (is_integral_v<T> && !is_same_v<T, bool>) {
+        if constexpr ((is_integral_v<T> || is_same_v<T, i128> || is_same_v<T, u128>) &&
+                      !is_same_v<T, bool>) {
             T product, total;
             if (__builtin_mul_overflow(a, b, &product) ||
                 __builtin_add_overflow(sum, product, &total))
@@ -3022,6 +2467,30 @@ T linear_recurrence_nth(const vector<T>& initial,
         accumulate_product(result, weights[i], initial[i]);
     return result;
 }
+}  // namespace ac_detail
+
+// @acf fn linear_recurrence_nth — (initial,coefficients,index) -> T — 定数係数線形漸化式の第 index 項
+
+/// 定数係数線形漸化式の0始まり第index項を求める。
+///
+/// 引数 `initial`: a_0..a_(k-1)のk個の初期値。k>=1。
+///
+/// 引数 `coefficients`: c[0]a_(n-1)+...+c[k-1]a_(n-k)のk係数。Tへ構築可能。
+///
+/// 引数 `index`: 求める0始まりの項番号。
+///
+/// 戻り値: T。index<kなら対応する初期値。初期値が空、または係数と長さ不一致はinvalid_argument。
+///
+/// 注意: 入力を変更せずKitamasa法。時間O(k^2 log index)、追加メモリO(k)。整数Tの中間積や和が型の範囲外ならoverflow_error。最終値が範囲内でも中間値を検査する。係数の型変換は従来どおり。modintは型の法を使う。
+///
+/// 呼び分け: 全ての先頭項を生成するrecurrenceとは用途が異なります。遠い1項の計算に使用します。
+///
+/// 例: `print(linear_recurrence_nth(vll{0,1},vi{1,1},10));`
+template <class T, class C>
+T linear_recurrence_nth(const vector<T>& initial,
+                        const vector<C>& coefficients, ull index) {
+    return ac_detail::linear_recurrence_term(initial, coefficients, index);
+}
 
 inline ostream& operator<<(ostream& os, const Comb& comb) {
     return os << "Comb{mod=" << comb.mod
@@ -3051,4 +2520,5 @@ std::vector<long long> convolution998(const std::vector<A>& a, const std::vector
         return ::atcoder::convolution<998244353>(coefficients(a), coefficients(b));
     }
 }
+#endif
 #endif
