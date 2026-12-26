@@ -321,18 +321,13 @@ optional<vi> topological_sort(const Graph<Cost>& graph) {
     vi indegree(graph.n);
     for (int v = 0; v < graph.n; ++v)
         for (const auto& e : graph[v]) ++indegree[e.to];
-    queue<int> que;
-    for (int v = 0; v < graph.n; ++v)
-        if (indegree[v] == 0) que.push(v);
     vi order;
     order.reserve(graph.n);
-    while (!que.empty()) {
-        int v = que.front();
-        que.pop();
-        order.push_back(v);
-        for (const auto& e : graph[v])
-            if (--indegree[e.to] == 0) que.push(e.to);
-    }
+    for (int v = 0; v < graph.n; ++v)
+        if (indegree[v] == 0) order.push_back(v);
+    for (size_t i = 0; i < order.size(); ++i)
+        for (const auto& e : graph[order[i]])
+            if (--indegree[e.to] == 0) order.push_back(e.to);
     if (static_cast<int>(order.size()) != graph.n) return nullopt;
     return order;
 }
@@ -355,12 +350,15 @@ optional<vi> grundy_dag(const Graph<Cost>& graph) {
     auto order = topological_sort(graph);
     if (!order) return nullopt;
 
-    vi result(graph.n, 0);
-    for (auto it = order->rbegin(); it != order->rend(); ++it) {
-        vi next_values;
-        next_values.reserve(graph[*it].size());
-        for (const auto& edge : graph[*it]) next_values.push_back(result[edge.to]);
-        result[*it] = mex(next_values);
+    vi result(graph.n);
+    vector<char> seen;
+    for (int v : *order | views::reverse) {
+        auto n = graph[v].size();
+        if (n >= numeric_limits<int>::max()) throw invalid_argument("mex: range is too large");
+        seen.assign(n + 1, 0);
+        for (const auto& e : graph[v])
+            if (static_cast<size_t>(result[e.to]) < n) seen[result[e.to]] = 1;
+        while (seen[result[v]]) ++result[v];
     }
     return result;
 }

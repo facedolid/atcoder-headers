@@ -217,7 +217,7 @@ public:
 ///
 /// 戻り値: 未構築のAhoCorasick。add(pattern)で登録順のIDを得て、build()後にmatch_counts(text)でIDごとの出現数を取得。重複・重なりも数えます。登録0件なら空結果。
 ///
-/// 注意: add/buildは内部を更新。buildは再実行可。状態数をS、alphabet長をAとすると構築時間/メモリO(SA)。照合は文章長と出力数に比例。各個数と状態IDがintに収まること。
+/// 注意: add/buildは内部を更新。buildは再実行可。状態数をS、alphabet長をAとすると構築時間/メモリO(SA)。照合は文章長と登録件数の和に比例。各個数と状態IDがintに収まること。
 ///
 /// 呼び分け: addはbuild前かつ非空のパターン。範囲外文字、空/重複alphabet、build後のaddはinvalid_argument。構築前の照合や不正状態はassert。
 class AhoCorasick {
@@ -236,7 +236,8 @@ class AhoCorasick {
     int alphabet_size_;
     array<int, 256> code_{};
     vector<Node> nodes_;
-    vector<int> pattern_nodes_;
+    int patterns_ = 0;
+    vi terminals_;
     bool built_ = false;
 
     /// 構築済みであることを確認する内部処理。
@@ -288,10 +289,8 @@ public:
             }
             state = nodes_[state].next[index];
         }
-        const int pattern_id = static_cast<int>(pattern_nodes_.size());
-        pattern_nodes_.push_back(state);
-        nodes_[state].terminal_ids.push_back(pattern_id);
-        return pattern_id;
+        nodes_[state].terminal_ids.push_back(patterns_);
+        return patterns_++;
     }
 
     /// BFS順に失敗リンクと未接続文字の遷移を構築する。
@@ -304,32 +303,24 @@ public:
 private:
     template<class Pending>
     void build_pending(Pending& pending) {
-        for (int c = 0; c < alphabet_size_; ++c) {
-            int child = nodes_[0].next[c];
-            if (child == -1) {
-                nodes_[0].next[c] = 0;
-            } else {
-                nodes_[child].failure = 0;
-                pending.push(child);
-            }
+        terminals_.reserve(min(patterns_, size()));
+        for (int& child : nodes_[0].next) {
+            if (child < 0) child = 0;
+            else pending.push(child);
         }
         while (!pending.empty()) {
             const int state = pending.front();
             pending.pop();
-            const int failure = nodes_[state].failure;
-            nodes_[state].output_link =
-                !nodes_[failure].terminal_ids.empty()
-                    ? failure
-                    : nodes_[failure].output_link;
-            nodes_[state].output_count =
-                static_cast<int>(nodes_[state].terminal_ids.size()) +
-                nodes_[failure].output_count;
+            auto& node = nodes_[state];
+            if (!node.terminal_ids.empty()) terminals_.push_back(state);
+            const auto& fail = nodes_[node.failure];
+            node.output_link = fail.terminal_ids.empty() ? fail.output_link : node.failure;
+            node.output_count = static_cast<int>(node.terminal_ids.size()) + fail.output_count;
             for (int c = 0; c < alphabet_size_; ++c) {
-                int child = nodes_[state].next[c];
-                if (child == -1) {
-                    nodes_[state].next[c] = nodes_[failure].next[c];
-                } else {
-                    nodes_[child].failure = nodes_[failure].next[c];
+                int& child = node.next[c];
+                if (child < 0) child = fail.next[c];
+                else {
+                    nodes_[child].failure = fail.next[c];
                     pending.push(child);
                 }
             }
@@ -342,9 +333,7 @@ public:
     int size() const { return static_cast<int>(nodes_.size()); }
 
     /// 登録済みパターン数を返す。
-    int pattern_count() const {
-        return static_cast<int>(pattern_nodes_.size());
-    }
+    int pattern_count() const { return patterns_; }
 
     /// 状態 `state` から文字 `c` を読んだ遷移先を返す。
     int step(int state, char c) const {
@@ -383,17 +372,23 @@ public:
     /// `text` 中の各登録パターンの出現回数を返す。
     vi match_counts(string_view text) const {
         require_built();
-        vi result(pattern_count(), 0);
+        vi counts(patterns_);
         int state = 0;
         for (char c : text) {
             state = step(state, c);
-            for (int output = state; output != 0;
-                 output = nodes_[output].output_link) {
-                for (int pattern_id : nodes_[output].terminal_ids)
-                    ++result[pattern_id];
-            }
+            const auto& node = nodes_[state];
+            int last = node.terminal_ids.empty() ? node.output_link : state;
+            if (last) ++counts[nodes_[last].terminal_ids.front()];
         }
-        return result;
+        // Output links always shorten the pattern. Each end position contributes
+        // once to each matching suffix, even with duplicate registrations.
+        for (int v : terminals_ | views::reverse) {
+            const auto& node = nodes_[v];
+            int total = counts[node.terminal_ids.front()];
+            if (node.output_link) counts[nodes_[node.output_link].terminal_ids.front()] += total;
+            for (int id : node.terminal_ids) counts[id] = total;
+        }
+        return counts;
     }
 };
 
@@ -440,8 +435,8 @@ public:
         if (automaton_.built_) throw invalid_argument("aho_corasick: add must precede build");
         if (pattern.empty()) throw invalid_argument("aho_corasick: empty pattern");
         auto& nodes = automaton_.nodes_;
-        auto& patterns = automaton_.pattern_nodes_;
-        if (patterns.size() == limit_) throw length_error("aho_corasick: too many patterns");
+        auto& count = automaton_.patterns_;
+        if (count == numeric_limits<int>::max()) throw length_error("aho_corasick: too many patterns");
         for (char byte : pattern)
             if (automaton_.code(byte) < 0)
                 throw invalid_argument("aho_corasick: pattern has a character outside alphabet");
@@ -454,10 +449,8 @@ public:
         }
         const auto missing = pattern.size() - prefix;
         if (missing > limit_ - nodes.size()) throw length_error("aho_corasick: too many states");
-        const int id = static_cast<int>(patterns.size());
-        reserve_for(patterns, patterns.size() + 1);
         if (missing == 0) {
-            nodes[state].terminal_ids.push_back(id);
+            nodes[state].terminal_ids.push_back(count);
         } else {
             const auto first = nodes.size();
             vector<AhoCorasick::Node> suffix;
@@ -467,14 +460,12 @@ public:
                 if (index + 1 < missing)
                     node.next[automaton_.code(pattern[prefix + index + 1])] = static_cast<int>(first + index + 1);
             }
-            suffix.back().terminal_ids.push_back(id);
+            suffix.back().terminal_ids.push_back(count);
             reserve_for(nodes, first + missing);
             nodes[state].next[automaton_.code(pattern[prefix])] = static_cast<int>(first);
             for (auto& node : suffix) nodes.push_back(std::move(node));
-            state = static_cast<int>(nodes.size() - 1);
         }
-        patterns.push_back(state);
-        return id;
+        return count++;
     }
 
     void build() {

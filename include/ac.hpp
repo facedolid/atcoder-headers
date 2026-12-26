@@ -3000,32 +3000,33 @@ inline str convert(string_view s, int from_base, int to_base,
         }
         if (digit < 0 || (!digit_map && digit >= from_base))
             throw invalid_argument("base_convert: digit is outside from_base");
-        digits.push_back(digit);
+        if (digit || !digits.empty()) digits.push_back(digit);
     }
-
-    size_t first = 0;
-    while (first < digits.size() && digits[first] == 0) ++first;
-    if (first == digits.size()) return "0";
-    digits.erase(digits.begin(), digits.begin() + first);
+    if (digits.empty()) return "0";
 
     str result;
     if (!digit_map && from_base == to_base) {
         result.reserve(digits.size() + static_cast<size_t>(negative));
         for (int digit : digits) result.push_back(digit_char(digit));
     } else {
+        // Divide by a whole group of output digits per pass. A 1-based
+        // alphabet may contain from_base itself, so the product must fit too.
+        int group = to_base;
+        while (group <= numeric_limits<int>::max() / from_base / to_base) group *= to_base;
         while (!digits.empty()) {
-            int remainder = 0;
-            vector<int> quotient;
-            quotient.reserve(digits.size());
+            int rem = 0;
+            size_t used = 0;
             for (int digit : digits) {
-                const int current = remainder * from_base + digit;
-                const int quotient_digit = current / to_base;
-                remainder = current % to_base;
-                if (!quotient.empty() || quotient_digit != 0)
-                    quotient.push_back(quotient_digit);
+                const int x = rem * from_base + digit;
+                if (used || x >= group) digits[used++] = x / group;
+                rem = x % group;
             }
-            result.push_back(digit_char(remainder));
-            digits.swap(quotient);
+            digits.resize(used);
+            for (int d = group; d > 1; d /= to_base) {
+                result.push_back(digit_char(rem % to_base));
+                rem /= to_base;
+                if (!used && !rem) break;
+            }
         }
         std::reverse(result.begin(), result.end());
     }

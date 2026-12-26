@@ -645,24 +645,26 @@ public:
 namespace ac_detail::algorithm {
 template <class R, class Compare>
 vector<range_value_t<R>> sliding_window_extreme_impl(
-    const R& values, int width, Compare compare) {
+    const R& v, int k, Compare cmp) {
     using T = range_value_t<R>;
-    vector<T> a(std::begin(values), std::end(values));
-    if (width <= 0 || width > static_cast<int>(a.size())) return {};
+    auto&& a = [&]() -> decltype(auto) {
+        if constexpr (is_arithmetic_v<T> && same_as<R, vector<T>> &&
+                      (same_as<Compare, less<T>> || same_as<Compare, greater<T>>)) return v;
+        else return vector<T>(std::begin(v), std::end(v));
+    }();
+    int n = int(a.size());
+    if (k < 1 || k > n) return {};
 
-    deque<int> candidates;
-    vector<T> result;
-    result.reserve(a.size() - width + 1);
-    for (int i = 0; i < static_cast<int>(a.size()); ++i) {
-        while (!candidates.empty() && candidates.front() <= i - width)
-            candidates.pop_front();
-        while (!candidates.empty() &&
-               !compare(a[candidates.back()], a[i]))
-            candidates.pop_back();
-        candidates.push_back(i);
-        if (i + 1 >= width) result.push_back(a[candidates.front()]);
+    deque<int> q;
+    vector<T> out;
+    out.reserve(n - k + 1);
+    for (int i = 0; i < n; ++i) {
+        if (!q.empty() && q.front() <= i - k) q.pop_front();
+        while (!q.empty() && !cmp(a[q.back()], a[i])) q.pop_back();
+        q.push_back(i);
+        if (i + 1 >= k) out.push_back(a[q.front()]);
     }
-    return result;
+    return out;
 }
 }  // namespace ac_detail::algorithm
 
@@ -676,17 +678,17 @@ vector<range_value_t<R>> sliding_window_extreme_impl(
 ///
 /// 戻り値: `vector<T>`のN-width+1個。width<=0またはwidth>Nは空。左端0からの順。
 ///
-/// 注意: 入力を変更せずコピーと単調deque。時間O(N)、追加メモリO(N)（コピーと結果を含む）。
+/// 注意: 数値の標準vectorは入力を参照し、他はコピーします。時間O(N)、結果を含む追加メモリO(N)。
 ///
 /// 呼び分け: sliding_window_minは上の引数順で呼び出します。
 ///
 /// 例: `print(sliding_window_min(vi{3,1,2,4},2));`
 template <class R>
 vector<ac_detail::algorithm::range_value_t<R>> sliding_window_min(
-    const R& values, int width) {
+    const R& a, int k) {
     using T = ac_detail::algorithm::range_value_t<R>;
     return ac_detail::algorithm::sliding_window_extreme_impl(
-        values, width, less<T>{});
+        a, k, less<T>{});
 }
 
 // @acf fn sliding_window_max — (range, width) -> vector<T> — スライド区間の最大値
@@ -699,17 +701,17 @@ vector<ac_detail::algorithm::range_value_t<R>> sliding_window_min(
 ///
 /// 戻り値: `vector<T>`のN-width+1個。width<=0またはwidth>Nは空。左端0からの順。
 ///
-/// 注意: 入力を変更せずコピーと単調deque。時間O(N)、追加メモリO(N)（コピーと結果を含む）。
+/// 注意: 数値の標準vectorは入力を参照し、他はコピーします。時間O(N)、結果を含む追加メモリO(N)。
 ///
 /// 呼び分け: sliding_window_maxは上の引数順で呼び出します。
 ///
 /// 例: `print(sliding_window_max(vi{3,1,2,4},2));`
 template <class R>
 vector<ac_detail::algorithm::range_value_t<R>> sliding_window_max(
-    const R& values, int width) {
+    const R& a, int k) {
     using T = ac_detail::algorithm::range_value_t<R>;
     return ac_detail::algorithm::sliding_window_extreme_impl(
-        values, width, greater<T>{});
+        a, k, greater<T>{});
 }
 
 // @acf fn next_greater_indices — (range) -> vi — 右側の次のより大きい要素の添字
@@ -729,14 +731,14 @@ template <class R>
 vi next_greater_indices(const R& values) {
     using T = ac_detail::algorithm::range_value_t<R>;
     vector<T> a(std::begin(values), std::end(values));
-    vi result(sz(a), sz(a)), stack;
-    for (int i = 0; i < sz(a); ++i) {
-        while (!stack.empty() && a[stack.back()] < a[i]) {
-            result[stack.back()] = i;
-            stack.pop_back();
-        }
-        stack.push_back(i);
+    int n = sz(a), top = n;
+    vi result(n);
+    // Unresolved entries link to the previous stack top until they are popped.
+    for (int i = 0; i < n; ++i) {
+        while (top < n && a[top] < a[i]) top = std::exchange(result[top], i);
+        result[i] = std::exchange(top, i);
     }
+    while (top < n) top = std::exchange(result[top], n);
     return result;
 }
 
@@ -757,14 +759,14 @@ template <class R>
 vi next_smaller_indices(const R& values) {
     using T = ac_detail::algorithm::range_value_t<R>;
     vector<T> a(std::begin(values), std::end(values));
-    vi result(sz(a), sz(a)), stack;
-    for (int i = 0; i < sz(a); ++i) {
-        while (!stack.empty() && a[stack.back()] > a[i]) {
-            result[stack.back()] = i;
-            stack.pop_back();
-        }
-        stack.push_back(i);
+    int n = sz(a), top = n;
+    vi result(n);
+    // Unresolved entries link to the previous stack top until they are popped.
+    for (int i = 0; i < n; ++i) {
+        while (top < n && a[top] > a[i]) top = std::exchange(result[top], i);
+        result[i] = std::exchange(top, i);
     }
+    while (top < n) top = std::exchange(result[top], n);
     return result;
 }
 

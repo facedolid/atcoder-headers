@@ -65,11 +65,13 @@ struct Graph {
     /// 隣接リスト。
     vector<vector<edge_type>> adj;
     /// 入力辺（無向も1入力につき1要素）。
-    vector<edge_type> edges;  // 無向辺も入力1本につき1要素
+    vector<edge_type> edges;
 private:
     friend class ac_graph_detail::CheckedGraphAs<Cost>;
-    unordered_set<int> used_edge_ids;
-    long long next_auto_edge_id = 0;
+    // Registered ids are [0, dense) and the sparse exceptions. Both counters
+    // can reach INT_MAX + 1, since nonnegative int ids are unique.
+    unordered_set<int> sparse;
+    unsigned dense = 0, next_id = 0;
 
 public:
 
@@ -98,16 +100,16 @@ public:
     int add_edge(int from, int to, Cost cost = Cost{1}, int id = -1) {
         assert(0 <= from && from < n && 0 <= to && to < n);
         if (id < 0) {
-            next_auto_edge_id = max(next_auto_edge_id, static_cast<long long>(edges.size()));
-            while (next_auto_edge_id <= numeric_limits<int>::max() &&
-                   used_edge_ids.contains(static_cast<int>(next_auto_edge_id)))
-                ++next_auto_edge_id;
-            if (next_auto_edge_id > numeric_limits<int>::max())
-                throw overflow_error("no automatic edge id available");
-            id = static_cast<int>(next_auto_edge_id++);
+            constexpr unsigned limit = numeric_limits<int>::max();
+            next_id = std::max({next_id, dense, unsigned(edges.size())});
+            while (next_id <= limit && sparse.contains(int(next_id))) ++next_id;
+            if (next_id > limit) throw overflow_error("no automatic edge id available");
+            id = int(next_id++);
         }
-        if (!used_edge_ids.insert(id).second)
+        const unsigned key = id;
+        if (key < dense || (key == dense ? sparse.contains(id) : !sparse.insert(id).second))
             throw invalid_argument("edge ids must be unique");
+        if (key == dense) ++dense;
         edge_type edge{from, to, cost, id};
         edges.push_back(edge);
         adj[from].push_back(edge);

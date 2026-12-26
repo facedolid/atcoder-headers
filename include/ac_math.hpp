@@ -1241,21 +1241,20 @@ Result kuma_divisor_sum(const Range& input) {
 inline vi mobius_sieve(int n) {
     if (n < 1) return {};
 
-    vi mu(static_cast<size_t>(n) + 1);
-    vi least_prime(static_cast<size_t>(n) + 1);
+    // 0 is a valid value at multiples of a square. Only 2 means unvisited.
+    vi mu(static_cast<size_t>(n) + 1, 2);
+    mu[0] = 0;
     vi primes;
     mu[1] = 1;
     for (int x = 2; x <= n; ++x) {
-        if (least_prime[x] == 0) {
-            least_prime[x] = x;
+        if (mu[x] == 2) {
             primes.push_back(x);
             mu[x] = -1;
         }
         for (int p : primes) {
-            if (p > least_prime[x] || static_cast<i128>(x) * p > n)
+            if (static_cast<i128>(x) * p > n)
                 break;
             const int y = x * p;
-            least_prime[y] = p;
             if (x % p == 0) {
                 mu[y] = 0;
                 break;
@@ -1283,20 +1282,17 @@ inline vi totient_sieve(int n) {
     if (n < 1) return {};
 
     vi phi(static_cast<size_t>(n) + 1);
-    vi least_prime(static_cast<size_t>(n) + 1);
     vi primes;
     phi[1] = 1;
     for (int x = 2; x <= n; ++x) {
-        if (least_prime[x] == 0) {
-            least_prime[x] = x;
+        if (phi[x] == 0) {
             primes.push_back(x);
             phi[x] = x - 1;
         }
         for (int p : primes) {
-            if (p > least_prime[x] || static_cast<i128>(x) * p > n)
+            if (static_cast<i128>(x) * p > n)
                 break;
             const int y = x * p;
-            least_prime[y] = p;
             if (x % p == 0) {
                 phi[y] = phi[x] * p;
                 break;

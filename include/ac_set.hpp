@@ -150,18 +150,19 @@ Set set_symmetric_difference_of(const Set& a, const Set& b) {
 
 template <class Set>
 requires ac_detail::algorithm::is_set_container_v<Set>
-bool set_is_subset(const Set& subset, const Set& superset) {
-    if constexpr (ac_detail::algorithm::is_unordered_set_v<Set>) {
-        const auto subset_counts = ac_detail::algorithm::set_counts(subset);
-        const auto superset_counts = ac_detail::algorithm::set_counts(superset);
-        for (const auto& [key, count] : subset_counts) {
-            const auto found = superset_counts.find(key);
-            if (found == superset_counts.end() || found->second < count) return false;
+bool set_is_subset(const Set& a, const Set& b) {
+    using K = typename Set::key_type;
+    if constexpr (is_integral_v<K> && is_same_v<Set, unordered_set<K>>) {
+        return a.size() <= b.size() && ranges::all_of(a, [&](K k) { return b.contains(k); });
+    } else if constexpr (ac_detail::algorithm::is_unordered_set_v<Set>) {
+        const auto x = ac_detail::algorithm::set_counts(a), y = ac_detail::algorithm::set_counts(b);
+        for (const auto& [k, n] : x) {
+            auto it = y.find(k);
+            if (it == y.end() || it->second < n) return false;
         }
         return true;
     } else {
-        return std::includes(superset.begin(), superset.end(), subset.begin(), subset.end(),
-                             superset.key_comp());
+        return std::includes(b.begin(), b.end(), a.begin(), a.end(), b.key_comp());
     }
 }
 
@@ -217,12 +218,11 @@ auto set_symmetric_difference_of(const A& a, const B& b) {
 template <ranges::input_range A, ranges::input_range B>
 requires ranges::input_range<const A> && ranges::input_range<const B> &&
          (!ac_detail::algorithm::is_same_set_container_pair_v<A, B>)
-bool set_is_subset(const A& subset, const B& superset) {
+bool set_is_subset(const A& a, const B& b) {
     using T = common_type_t<ranges::range_value_t<A>, ranges::range_value_t<B>>;
-    const auto left = ac_detail::algorithm::ordered_set_from<T>(subset);
-    const auto right = ac_detail::algorithm::ordered_set_from<T>(superset);
-    for (const auto& value : left)
-        if (!right.contains(value)) return false;
+    const auto x = ac_detail::algorithm::ordered_set_from<T>(a);
+    const auto y = ac_detail::algorithm::ordered_set_from<T>(b);
+    for (const auto& k : x) if (!y.contains(k)) return false;
     return true;
 }
 

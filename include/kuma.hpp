@@ -129,30 +129,29 @@ int checked_suffix_upper(I upper) {
 
 // Keep the entry points used by existing generated Kuma code.
 template<class T>
-std::vector<int> suffix_array_ints(const std::vector<T>& values, std::optional<long long> upper = std::nullopt) {
+std::vector<int> suffix_array_ints(const std::vector<T>& a, std::optional<long long> upper = std::nullopt) {
 #ifdef AC_HAS_ACL
-    if (values.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (a.size() >= std::numeric_limits<int>::max())
         throw std::length_error("suffix_array: input too large");
     if (upper) {
         if constexpr ((std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char>)
                       || std::same_as<T, ::i128> || std::same_as<T, ::u128>) {
             const auto bound = checked_suffix_upper(*upper);
-            for (const auto value : values) {
+            for (const auto value : a) {
                 if (value < 0 || value > bound)
                     throw std::out_of_range("suffix_array: element must be in [0, upper]");
             }
-            if constexpr (std::same_as<T, int>) return ::atcoder::suffix_array(values, bound);
-            else return ::atcoder::suffix_array(std::vector<int>(values.begin(), values.end()), bound);
+            if constexpr (std::same_as<T, int>) return ::atcoder::suffix_array(a, bound);
+            else return ::atcoder::suffix_array(std::vector<int>(a.begin(), a.end()), bound);
         } else {
             throw std::invalid_argument("suffix_array: upper requires an integer array");
         }
     }
-    if constexpr (std::same_as<T, char>) {
-        const std::vector<unsigned char> bytes(values.begin(), values.end());
-        return ::atcoder::suffix_array(bytes);
-    } else {
-        return ::atcoder::suffix_array(values);
-    }
+    if constexpr (std::same_as<T, char> || std::same_as<T, bool>) {
+        std::vector<int> b(a.begin(), a.end());
+        for (int& x : b) x = static_cast<unsigned char>(x);
+        return ::atcoder::suffix_array(b, 255);
+    } else return ::atcoder::suffix_array(a);
 #else
     static_assert(!std::is_same_v<T, T>, "Kuma suffix_array requires AtCoder Library (ACL)");
     return {};
@@ -1019,22 +1018,18 @@ requires ((std::integral<I> || std::same_as<I, i128> || std::same_as<I, u128>) &
           !std::same_as<I, unsigned char> && !std::same_as<I, wchar_t> && !std::same_as<I, char8_t> &&
           !std::same_as<I, char16_t> && !std::same_as<I, char32_t>)
 std::string string_repeat(const std::string& value, I count) {
-    if constexpr (std::numeric_limits<I>::is_signed) {
-        if (count <= 0) return {};
-    } else if (count == 0) {
-        return {};
-    }
-    if (value.empty()) return {};
+    if (count <= 0 || value.empty()) return {};
     if (static_cast<u128>(count) > std::numeric_limits<std::size_t>::max())
         throw std::length_error("string repeat count overflows size_t");
-    const std::size_t times = static_cast<std::size_t>(count);
-    const std::size_t piece = value.size();
-    if (times > value.max_size() / piece)
+    const auto times = static_cast<std::size_t>(count);
+    if (times > value.max_size() / value.size())
         throw std::length_error("string repeat exceeds string max_size");
+    const auto size = value.size() * times;
     std::string result;
-    result.reserve(piece * times);
-    for (std::size_t i = 0; i < times; ++i)
-        result += value;
+    result.reserve(size);
+    result += value;
+    // append clips the requested length to the size before each doubling.
+    while (result.size() < size) result.append(result, 0, size - result.size());
     return result;
 }
 

@@ -222,31 +222,35 @@ vi lis_indices(const R& values, bool strict = true) {
 template <class R>
 vi lis_member_indices(const R& values, bool strict = true) {
     using T = ac_detail::algorithm::range_value_t<R>;
-    vector<T> a(std::begin(values), std::end(values));
-    vector<int> left(a.size()), right(a.size());
-    vector<T> increasing_tails, decreasing_tails;
+    auto&& a = [&]() -> decltype(auto) {
+        if constexpr (is_arithmetic_v<T> && is_same_v<R, vector<T>>) return values;
+        else return vector<T>(std::begin(values), std::end(values));
+    }();
+    vi left(a.size());
+    vector<T> up, down;
     const auto descending = [](const T& lhs, const T& rhs) { return rhs < lhs; };
 
     for (int i = 0; i < sz(a); ++i) {
-        auto it = strict ? lower_bound(increasing_tails.begin(), increasing_tails.end(), a[i])
-                         : upper_bound(increasing_tails.begin(), increasing_tails.end(), a[i]);
-        left[i] = static_cast<int>(it - increasing_tails.begin()) + 1;
-        if (it == increasing_tails.end()) increasing_tails.push_back(a[i]);
+        auto it = strict ? lower_bound(up.begin(), up.end(), a[i])
+                         : upper_bound(up.begin(), up.end(), a[i]);
+        left[i] = static_cast<int>(it - up.begin()) + 1;
+        if (it == up.end()) up.push_back(a[i]);
         else *it = a[i];
     }
+    const int length = static_cast<int>(up.size());
     for (int i = sz(a) - 1; i >= 0; --i) {
         auto it = strict
-                      ? lower_bound(decreasing_tails.begin(), decreasing_tails.end(), a[i], descending)
-                      : upper_bound(decreasing_tails.begin(), decreasing_tails.end(), a[i], descending);
-        right[i] = static_cast<int>(it - decreasing_tails.begin()) + 1;
-        if (it == decreasing_tails.end()) decreasing_tails.push_back(a[i]);
+                      ? lower_bound(down.begin(), down.end(), a[i], descending)
+                      : upper_bound(down.begin(), down.end(), a[i], descending);
+        // The left length includes i. Only its membership flag is still needed.
+        left[i] = left[i] + (it - down.begin()) == length;
+        if (it == down.end()) down.push_back(a[i]);
         else *it = a[i];
     }
 
-    const int length = sz(increasing_tails);
     vi result;
     for (int i = 0; i < sz(a); ++i) {
-        if (left[i] - 1 + right[i] == length) result.push_back(i);
+        if (left[i]) result.push_back(i);
     }
     return result;
 }

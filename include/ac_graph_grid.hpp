@@ -617,13 +617,14 @@ public:
     }
 
     vvll distances() const {
-        vvll output(height_, vll(width_));
-        for (int r = 0; r < height_; ++r)
-            for (int c = 0; c < width_; ++c) {
-                const ll d = result_.dist[::grid_id(r, c, width_)];
-                output[r][c] = d == result_.inf ? -1 : d;
-            }
-        return output;
+        vvll rows(height_);
+        auto it = result_.dist.begin();
+        for (auto& row : rows) {
+            row.assign(it, it + width_);
+            ranges::replace(row, result_.inf, -1);
+            it += width_;
+        }
+        return rows;
     }
 };
 

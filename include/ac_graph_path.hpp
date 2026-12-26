@@ -293,6 +293,34 @@ void write_graph(ostream& os, const Graph<Cost>& graph,
 #include "ac_graph_shortest_result.hpp"
 
 #ifndef kuma_gen_grid_paths_only
+namespace ac_graph_detail {
+template<class D>
+ShortestPathResult<D> bfs_distances(const auto& g, const vi& starts) {
+    constexpr ll INF = numeric_limits<ll>::max() / 4;
+    ShortestPathResult<D> r{
+        vector<D>(g.n, INF), vi(g.n, -1), vi(g.n, -1), INF};
+    queue<int> q;
+    for (int s : starts) {
+        assert(0 <= s && s < g.n);
+        if (r.dist[s] == 0) continue;
+        r.dist[s] = 0;
+        q.push(s);
+    }
+    while (!q.empty()) {
+        int v = q.front();
+        q.pop();
+        for (const auto& e : g[v]) {
+            if (r.dist[e.to] != INF) continue;
+            r.dist[e.to] = r.dist[v] + 1;
+            r.parent[e.to] = v;
+            r.parent_edge[e.to] = e.id;
+            q.push(e.to);
+        }
+    }
+    return r;
+}
+}
+
 // @acf fn bfs — (Graph, s|sources) -> ShortestPathResult — 未重み最短手数（1辺=1）
 
 /// 辺の重みを無視し、始点からの最小辺数を求める。
@@ -308,28 +336,7 @@ void write_graph(ostream& os, const Graph<Cost>& graph,
 /// 呼び分け: bfs(graph,source) / bfs(graph,sources)。重みを使う最短路にはdijkstraなどを選びます。
 template <class Cost>
 ShortestPathResult<ll> bfs(const Graph<Cost>& graph, const vi& sources) {
-    constexpr ll INF = numeric_limits<ll>::max() / 4;
-    ShortestPathResult<ll> result{
-        vll(graph.n, INF), vi(graph.n, -1), vi(graph.n, -1), INF};
-    queue<int> que;
-    for (int source : sources) {
-        assert(0 <= source && source < graph.n);
-        if (result.dist[source] == 0) continue;
-        result.dist[source] = 0;
-        que.push(source);
-    }
-    while (!que.empty()) {
-        int v = que.front();
-        que.pop();
-        for (const auto& e : graph[v]) {
-            if (result.dist[e.to] != INF) continue;
-            result.dist[e.to] = result.dist[v] + 1;
-            result.parent[e.to] = v;
-            result.parent_edge[e.to] = e.id;
-            que.push(e.to);
-        }
-    }
-    return result;
+    return ac_graph_detail::bfs_distances<ll>(graph, sources);
 }
 
 /// 辺の重みを無視し、始点からの最小辺数を求める。
@@ -657,11 +664,11 @@ public:
         reserve_edges(graph_.edges, 1);
         reserve_edges(graph_[u], !directed() && u == v ? 2 : 1);
         if (!directed() && u != v) reserve_edges(graph_[v], 1);
-        const auto next = graph_.next_auto_edge_id;
+        const auto next = graph_.next_id;
         try {
             return graph_.add_edge(u, v, cost, id < 0 ? -1 : static_cast<int>(id));
         } catch (...) {
-            graph_.next_auto_edge_id = next;
+            graph_.next_id = next;
             throw;
         }
     }
@@ -853,7 +860,7 @@ vi checked_path_sources(const Sources& sources, int size, const char* error = "s
 namespace ac_graph_detail {
 template<class Sources>
 CheckedShortestPath checked_bfs(const auto& value, const Sources& sources) {
-    return CheckedShortestPath(::bfs(value.native(), checked_path_sources(sources, value.size())));
+    return CheckedShortestPath(ac_graph_detail::bfs_distances<i128>(value.native(), checked_path_sources(sources, value.size())));
 }
 
 template<class Distance, class Rows, class Message>
